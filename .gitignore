@@ -1,0 +1,10 @@
+data/
+.venv/
+.env
+node_modules/
+.next/
+__pycache__/
+.next-e2e/
+web/e2e/screens/
+test-results/
+playwright-report/

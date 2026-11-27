@@ -1,0 +1,107 @@
+import { expect, test } from "@playwright/test";
+
+const SHOTS = "e2e/screens";
+
+test("core flow in mock mode", async ({ page }) => {
+  // S01 validation
+  await page.goto("/");
+  await page.getByRole("button", { name: "Get clips" }).click();
+  await expect(page.getByRole("alert").first()).toContainText("Paste a YouTube link");
+  await page.getByLabel("YouTube link").fill("https://example.com/video");
+  await page.getByRole("button", { name: "Get clips" }).click();
+  await expect(page.getByRole("alert").first()).toContainText("does not look like");
+  await expect(page.getByTestId("project-grid")).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/S01-home.png` });
+
+  // start project -> processing -> suggestions
+  await page.getByLabel("YouTube link").fill("https://youtu.be/dQw4w9WgXcQ");
+  await page.getByRole("button", { name: "Get clips" }).click();
+  await expect(page).toHaveURL(/\/projects\//);
+  await expect(page.getByText("Finding best moments")).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/S02-processing.png` });
+  await expect(page.getByTestId("clip-card").first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("clip-card")).toHaveCount(6);
+  await page.screenshot({ path: `${SHOTS}/S03-suggestions.png` });
+
+  // multi-select shows action bar
+  await page.getByRole("checkbox", { name: /Select/ }).first().click();
+  await expect(page.getByRole("button", { name: /Export 1 clip/ })).toBeVisible();
+  await page.getByRole("checkbox", { name: /Select/ }).first().click();
+
+  // open editor
+  await page.getByRole("link", { name: /^Edit / }).first().click();
+  await expect(page).toHaveURL(/\/clips\//);
+  await expect(page.getByTestId("preview-frame")).toBeVisible();
+  await expect(page.getByTestId("caption-layer")).toBeVisible();
+
+  // change template
+  const cap = page.getByTestId("caption-layer");
+  const before = await cap.evaluate((el) => getComputedStyle(el.firstElementChild!).fontFamily);
+  await page.getByTestId("template-neon").click();
+  await expect.poll(() => cap.evaluate((el) => getComputedStyle(el.firstElementChild!).fontFamily)).not.toBe(before);
+  await expect(page.getByTestId("save-status")).toHaveText(/Saved/, { timeout: 5000 });
+
+  // drag caption
+  const b0 = await cap.boundingBox();
+  await page.mouse.move(b0!.x + b0!.width / 2, b0!.y + b0!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b0!.x + b0!.width / 2, b0!.y + b0!.height / 2 - 120, { steps: 8 });
+  await page.mouse.up();
+  const b1 = await page.getByTestId("caption-layer").boundingBox();
+  expect(b1!.y).toBeLessThan(b0!.y - 60);
+
+  // add text layer
+  await page.getByTestId("tab-text").click();
+  await page.getByTestId("add-text").click();
+  await expect(page.getByLabel("Text content")).toBeVisible();
+  await page.getByLabel("Text content").fill("PART 1");
+  await expect(page.locator('[data-testid^="text-layer-"]')).toContainText("PART 1");
+
+  // other panels render
+  for (const t of ["brand", "music", "stickers", "layout", "effects", "audio", "trim"]) {
+    await page.getByTestId(`tab-${t}`).click();
+    await expect(page.getByTestId("panel")).not.toBeEmpty();
+  }
+  await page.getByTestId("tab-captions").click();
+  await page.screenshot({ path: `${SHOTS}/S04-editor.png` });
+
+  // SEO tab: pick a title, regenerate, copy all
+  await page.getByTestId("tab-seo").click();
+  await expect(page.getByTestId("seo-title-0")).toBeVisible();
+  await expect(page.getByTestId("Hashtags-count")).toHaveText("10/10");
+  await expect(page.getByTestId("Keywords-count")).toHaveText("10/10");
+  await page.getByTestId("seo-title-2").click();
+  await expect(page.getByTestId("seo-title-2")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByLabel("Clip title")).toHaveValue(/doubled revenue/);
+  await page.getByLabel("Tone").selectOption("hype");
+  await page.getByTestId("seo-regen").click();
+  await expect(page.getByText("SEO pack regenerated")).toBeVisible();
+  await page.getByTestId("seo-title-1").click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${SHOTS}/S04-seo.png` });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("copy-all").click();
+  await expect(page.getByText("Copied copy all")).toBeVisible();
+  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clip).toContain("Nobody tells you this");
+  expect(clip).toContain("#shorts");
+
+  // export -> exports page
+  await page.getByTestId("export").click();
+  await expect(page.getByText("Export started")).toBeVisible();
+  await page.goto("/exports");
+  await expect(page.getByTestId("render-row").first()).toBeVisible();
+  await expect(page.getByTestId("render-row").first()).toHaveAttribute("data-status", "done", { timeout: 15_000 });
+  await expect(page.getByTestId("export-seo").first()).toContainText("Nobody tells you this");
+  await expect(page.getByRole("button", { name: /Download .txt/ }).first()).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/S05-exports.png` });
+});
+
+test("other routes render", async ({ page }) => {
+  for (const [path, text] of [["/settings", "Settings"], ["/brand", "Brand kits"], ["/library", "Library"], ["/projects", "Projects"]] as const) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { name: text, exact: true }).first()).toBeVisible();
+  }
+  await page.goto("/settings");
+  await page.screenshot({ path: `${SHOTS}/S06-settings.png` });
+});

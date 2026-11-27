@@ -1,0 +1,226 @@
+import { DEFAULT_SPEC, deepMerge } from "./editSpec";
+import type { Asset, BrandKit, Clip, EditSpec, Health, NewProjectBody, Project, Render, Settings, Template, Transcript } from "./types";
+
+const TEXT = `Most people think success comes from working harder. It does not. The real secret is deciding what to ignore. When I started my first company I said yes to everything. Every meeting, every request, every shiny idea. Within a year I was exhausted and the business was going nowhere. Then a mentor told me something that changed my mind completely. He said your focus is the most valuable asset you own. Guard it like money. So I made a list of the three things that actually moved the needle. Everything else got a polite no. Revenue doubled in six months. Here is the framework I used. First, write down every task you did last week. Second, circle the ones that produced a result you can measure. Third, delete or delegate everything else. It sounds simple and it is. The hard part is the discomfort of disappointing people. You will feel guilty. You will worry they will leave. Most of them never notice. The ones who do respect you more for having boundaries. Now let me tell you about the biggest mistake I made. I hired fast and fired slow. A bad hire costs ten times their salary in lost momentum. Today I run a tiny team of five and we ship more than companies with fifty. Culture is not free snacks or a ping pong table. Culture is what you tolerate. If you tolerate mediocre work you will get more of it. Raise the bar and people rise to meet it. Another lesson came from failure. Our biggest product launch flopped in front of ten thousand people. I wanted to hide for a month. Instead I published the numbers openly and asked for feedback. The response was incredible. Customers redesigned half the product with us in public. That flop became our best marketing story. Failure is only fatal when you refuse to learn from it. So what should you do tomorrow morning? Pick one thing. Just one. Do it before you check your phone. Momentum is built from small wins stacked every single day. Do not wait for motivation. Build a system that works when you are tired. Systems beat willpower every time. If this helped, share it with a friend who needs to hear it. And remember that the goal is not to be busy. The goal is to be effective, free, and proud of what you build.`;
+
+export function mockTranscript(): Transcript {
+  const toks = TEXT.split(/\s+/);
+  let t = 12;
+  const words = toks.map((w, i) => {
+    const len = 0.22 + Math.min(w.length, 10) * 0.025;
+    const s = t, e = t + len;
+    t = e + (/[.,!?]$/.test(w) ? 0.3 : 0.04);
+    return { i, w, s: +s.toFixed(2), e: +e.toFixed(2) };
+  });
+  return { language: "en", words };
+}
+
+const tr = mockTranscript();
+const END = tr.words[tr.words.length - 1].e;
+
+const TITLES = [
+  ["Stop saying yes to everything", "Focus is your most valuable asset", 94],
+  ["The 3-step focus framework", "Write, circle, delete. That is it.", 88],
+  ["Hire fast, fire slow was my biggest mistake", "A bad hire costs 10x their salary", 81],
+  ["Culture is what you tolerate", "Forget the ping pong table...", 73],
+  ["Our launch flopped in front of 10,000 people", "I wanted to hide for a month", 66],
+  ["Do this tomorrow morning", "Pick one thing. Before your phone.", 52],
+] as const;
+
+export function mockSeo(title: string, tone = "neutral", n = 0): import("./types").Seo {
+  const t = title.length > 40 ? title.slice(0, 40).trim() : title;
+  const pre = tone === "hype" ? "INSANE: " : tone === "funny" ? "lol, " : tone === "educational" ? "Learn: " : "";
+  return {
+    titles: [
+      { style: "simple", text: `${pre}${t} #shorts #business` },
+      { style: "hook", text: `Nobody tells you this about focus #shorts #mindset` },
+      { style: "clickbait", text: `I stopped doing this and doubled revenue #shorts #money` },
+      { style: "question", text: `Are you saying yes to the wrong things? #shorts #focus` },
+      { style: "number", text: `3 steps to get your focus back #shorts #productivity` },
+    ].map((x) => (n ? { ...x, text: x.text.replace("#shorts", `v${n} #shorts`) } : x)),
+    selected_title: 0,
+    description: `${t}. Here is the one habit that changed how I run my company.\n\nMost founders say yes to everything and burn out. In this clip I share the three-step focus framework: write down last week's tasks, circle what produced measurable results, and delete or delegate the rest. It is simple, and it works for solo creators and small teams alike.\n\nThe hard part is being comfortable disappointing people. Most never notice, and the ones who do respect your boundaries. Try it for one week and see what changes.\n\nWhat is the one thing you will stop doing tomorrow? Tell me in the comments, like the video if it helped and subscribe for more practical founder lessons.\n\n#shorts #business #mindset #focus #productivity`,
+    hashtags: ["#shorts", "#business", "#mindset", "#focus", "#productivity", "#entrepreneur", "#founderlife", "#timemanagement", "#startuptips", "#saynotoeverything"],
+    keywords: ["how to focus on what matters", "founder productivity tips", "stop saying yes to everything", "time management for entrepreneurs", "focus framework", "how to prioritize tasks", "small team big results", "business mindset shorts", "delegate tasks founder", "avoid burnout startup"],
+    trend_sources: ["youtube autocomplete: how to focus on work", "youtube autocomplete: founder productivity"],
+  };
+}
+
+function mkClips(pid: string): Clip[] {
+  const span = (END - 14) / TITLES.length;
+  return TITLES.map(([title, hook, score], i) => {
+    const start = +(14 + i * span).toFixed(1);
+    return {
+      id: `c${i + 1}`, project_id: pid, start_s: start, end_s: +(start + Math.min(span - 1, 28)).toFixed(1),
+      title, hook, score, reason: "Strong opening claim, clear payoff within the clip and a quotable closing line that invites sharing.",
+      hashtags: ["#mindset", "#business", "#focus", "#productivity"],
+      description: `${title}. ${hook} Follow for more practical founder lessons.`, thumbnail_url: null, seo: mockSeo(title),
+    };
+  });
+}
+
+const TEMPLATES: Template[] = [
+  { id: "bold_pop", name: "Bold Pop", preview_text: "BIG IDEAS", spec: { font: "Montserrat-ExtraBold", color: "#FFFFFF", highlight_color: "#FFE600", stroke_color: "#000000", stroke_width: 0.006, bg_box: false, uppercase: true, animation: "pop", words_per_line: 3 } },
+  { id: "karaoke", name: "Karaoke", preview_text: "sing along", spec: { font: "Poppins-Bold", color: "#FFFFFF", highlight_color: "#22D3EE", stroke_color: "#000000", stroke_width: 0.005, uppercase: false, animation: "karaoke", words_per_line: 4 } },
+  { id: "minimal", name: "Minimal", preview_text: "Quiet and clean", spec: { font: "Inter-Bold", color: "#FFFFFF", highlight_color: "#FFFFFF", stroke_color: "#000000", stroke_width: 0.003, size: 0.045, uppercase: false, animation: "none", words_per_line: 5 } },
+  { id: "boxed", name: "Boxed", preview_text: "In a box", spec: { font: "Poppins-Bold", color: "#FFFFFF", highlight_color: "#FACC15", stroke_width: 0, bg_box: true, bg_color: "#000000CC", uppercase: false, animation: "pop", words_per_line: 3 } },
+  { id: "neon", name: "Neon", preview_text: "GLOW UP", spec: { font: "Bebas-Neue", color: "#E0F2FE", highlight_color: "#FF2E93", stroke_color: "#FF2E93", stroke_width: 0.004, size: 0.075, uppercase: true, animation: "bounce", words_per_line: 3 } },
+  { id: "typewriter", name: "Typewriter", preview_text: "typed live", spec: { font: "Inter-Bold", color: "#F5F5F5", highlight_color: "#A3E635", stroke_width: 0.004, uppercase: false, animation: "typewriter", words_per_line: 4 } },
+  { id: "two_tone", name: "Two Tone", preview_text: "TWO TONES", spec: { font: "Anton", color: "#FFFFFF", highlight_color: "#FF5A36", stroke_width: 0.005, size: 0.07, uppercase: true, animation: "pop", words_per_line: 2 } },
+  { id: "big_hook", name: "Big Hook", preview_text: "HOOK FIRST", spec: { font: "Anton", color: "#FFFFFF", highlight_color: "#C6FF3D", stroke_width: 0.007, size: 0.08, uppercase: true, animation: "pop", words_per_line: 2, hook_enabled: true } },
+];
+
+interface DB {
+  projects: Project[]; clips: Record<string, Clip & { edit_spec: EditSpec }>; renders: (Render & { _t0: number })[];
+  kits: BrandKit[]; assets: Asset[]; settings: Settings; t0: Record<string, number>; n: number;
+}
+
+function seed(): DB {
+  const pid = "p_demo";
+  const clips = mkClips(pid);
+  const db: DB = {
+    projects: [
+      { id: pid, youtube_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "How I Built a 7-Figure Company With 5 People", thumbnail_url: null, duration_s: 1260, status: "ready", step: null, progress: 1, error: null, created_at: Math.floor(Date.now() / 1000) - 3600, clip_count: clips.length },
+    ],
+    clips: {}, renders: [],
+    kits: [{ id: "bk1", name: "Default kit", handle: "@shortcutclips", platform: "youtube", logo_asset_id: "a_logo1", fonts: ["Anton"], colors: ["#C6FF3D", "#FFFFFF"], defaults: { captions: { template_id: "bold_pop" } as never, handle: { enabled: true, text: "@shortcutclips" } as never }, is_default: true }],
+    assets: [
+      { id: "a_m1", kind: "music", name: "Calm Drive.mp3", url: "/api/media/assets/music/calm.mp3", duration_s: 92, license_note: "CC0" },
+      { id: "a_m2", kind: "music", name: "Night Pulse.mp3", url: "/api/media/assets/music/pulse.mp3", duration_s: 121, license_note: "CC0" },
+      { id: "a_logo1", kind: "logo", name: "logo.png", url: "/api/media/assets/logo/logo.png", duration_s: null, license_note: null },
+      { id: "a_s1", kind: "sticker", name: "arrow.png", url: "/api/media/assets/sticker/arrow.png", duration_s: null, license_note: null },
+    ],
+    settings: { ai_provider: "claude", claude_model: "claude-sonnet-5-5", ollama_model: "qwen2.5:7b", whisper_model: "small", default_template: "bold_pop", default_brand_kit_id: "bk1", anthropic_key_set: true },
+    t0: {}, n: 10,
+  };
+  for (const c of clips) {
+    db.clips[c.id] = { ...c, edit_spec: deepMerge(DEFAULT_SPEC, { start: c.start_s, end: c.end_s, hook: { text: c.hook }, handle: { enabled: true, text: "@shortcutclips" } }) };
+  }
+  return db;
+}
+
+let db: DB | null = null;
+const KEY = "sc_mock_db_v1";
+function load(): DB {
+  if (db) return db;
+  try { const s = localStorage.getItem(KEY); if (s) { db = JSON.parse(s); return db!; } } catch {}
+  db = seed();
+  return db;
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {} }
+
+function tick(p: Project, d: DB): Project {
+  const t0 = d.t0[p.id];
+  if (t0 && (p.status === "queued" || p.status === "downloading" || p.status === "transcribing" || p.status === "analyzing")) {
+    const el = (Date.now() - t0) / 1000, tot = 5;
+    if (el >= tot) { p.status = "ready"; p.step = null; p.progress = 1; p.clip_count = 6; delete d.t0[p.id]; if (!d.clips.c1 || d.clips.c1.project_id !== p.id) { const cl = mkClips(p.id); cl.forEach((c, i) => { const id = `${p.id}_c${i + 1}`; d.clips[id] = { ...c, id, edit_spec: deepMerge(DEFAULT_SPEC, { start: c.start_s, end: c.end_s, hook: { text: c.hook } }) }; }); } save(); }
+    else { const f = el / tot; p.status = f < 0.3 ? "downloading" : f < 0.6 ? "transcribing" : "analyzing"; p.step = p.status; p.progress = f; }
+  }
+  return p;
+}
+function tickRender(r: Render & { _t0: number }) {
+  if (r.status === "done" || r.status === "error") return r;
+  const f = (Date.now() - r._t0) / 4000;
+  if (f >= 1) { r.status = "done"; r.progress = 1; r.output_url = null; r.srt_url = "/api/media/renders/" + r.id + ".srt"; }
+  else { r.status = "rendering"; r.progress = f; }
+  return r;
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const clipOf = (d: DB, id: string) => { const c = d.clips[id]; if (!c) throw new Error("Clip not found"); return c; };
+const enrich = (d: DB, r: Render): Render => { const c = d.clips[r.clip_id]; return { ...r, seo: c?.seo, title: c?.seo ? c.seo.titles[c.seo.selected_title]?.text : c?.title, hashtags: c?.hashtags, description: c?.description }; };
+
+function newRender(d: DB, clip_id: string, spec?: unknown): Render & { _t0: number } {
+  const r = { id: `r${++d.n}`, clip_id, status: "queued" as const, progress: 0, output_url: null, srt_url: null, error: null, created_at: Math.floor(Date.now() / 1000), _t0: Date.now() };
+  d.renders.unshift(r); void spec; return r;
+}
+
+export async function mockRequest(method: string, path: string, body?: unknown): Promise<unknown> {
+  const r = await mockRequestInner(method, path, body);
+  return r instanceof Blob || r === undefined ? r : JSON.parse(JSON.stringify(r));
+}
+
+async function mockRequestInner(method: string, path: string, body?: unknown): Promise<unknown> {
+  await sleep(120);
+  const d = load();
+  const [p, qs] = path.split("?");
+  const q = new URLSearchParams(qs || "");
+  const b = (body ?? {}) as Record<string, unknown>;
+  let m: RegExpMatchArray | null;
+  const R = (re: RegExp) => (m = p.match(re));
+  const M = method.toUpperCase();
+
+  if (p === "/health" ) return { ok: true, ffmpeg: true, whisper_models: ["tiny", "base", "small"], ollama_up: false, anthropic_key_set: d.settings.anthropic_key_set, providers_available: { claude: d.settings.anthropic_key_set ? { available: true } : { available: false, reason: "Anthropic API key missing" }, ollama: { available: false, reason: "Ollama is not running" }, basic: { available: true } } } satisfies Health;
+  if (p === "/projects" && M === "POST") {
+    const nb = b as unknown as NewProjectBody;
+    const id = `p${++d.n}`;
+    const pr: Project = { id, youtube_url: nb.url, title: "Untitled video from YouTube", thumbnail_url: null, duration_s: 900, status: "queued", step: "queued", progress: 0, error: null, created_at: Math.floor(Date.now() / 1000), clip_count: 0 };
+    d.projects.unshift(pr); d.t0[id] = Date.now(); save(); return pr;
+  }
+  if (p === "/projects") { d.projects.forEach((x) => tick(x, d)); return d.projects; }
+  if (R(/^\/projects\/([^/]+)\/transcript$/)) return tr;
+  if (R(/^\/projects\/([^/]+)\/clips$/)) {
+    const id = m![1];
+    return Object.values(d.clips).filter((c) => c.project_id === id).map((c) => { const { edit_spec, ...rest } = c; void edit_spec; return rest; }).sort((a, b) => b.score - a.score);
+  }
+  if (R(/^\/projects\/([^/]+)\/(cancel|retry)$/)) {
+    const pr = d.projects.find((x) => x.id === m![1])!;
+    if (m![2] === "cancel") { pr.status = "cancelled"; delete d.t0[pr.id]; } else { pr.status = "queued"; pr.error = null; d.t0[pr.id] = Date.now(); }
+    save(); return pr;
+  }
+  if (R(/^\/projects\/([^/]+)$/)) {
+    const i = d.projects.findIndex((x) => x.id === m![1]);
+    if (i < 0) throw new Error("Project not found");
+    if (M === "DELETE") { d.projects.splice(i, 1); save(); return { ok: true }; }
+    return tick(d.projects[i], d);
+  }
+  if (R(/^\/clips\/([^/]+)\/duplicate$/)) {
+    const c = clipOf(d, m![1]); const id = `c${++d.n}`;
+    d.clips[id] = { ...JSON.parse(JSON.stringify(c)), id, title: c.title + " (copy)" }; save(); return d.clips[id];
+  }
+  if (R(/^\/clips\/([^/]+)\/seo$/)) { const c = clipOf(d, m![1]); await sleep(500); d.n++; c.seo = mockSeo(c.title, String(b.tone || "neutral"), d.n); save(); return c.seo; }
+  if (R(/^\/clips\/([^/]+)\/render$/)) { const r = newRender(d, m![1], b.edit_spec); save(); return r; }
+  if (R(/^\/clips\/([^/]+)$/)) {
+    const c = clipOf(d, m![1]);
+    if (M === "PATCH") {
+      if (b.edit_spec) { c.edit_spec = deepMerge(c.edit_spec, b.edit_spec); c.start_s = c.edit_spec.start; c.end_s = c.edit_spec.end; }
+      if (typeof b.title === "string") c.title = b.title;
+      if (typeof b.hook === "string") c.hook = b.hook;
+      if (b.seo) c.seo = b.seo as never;
+      if (typeof b.selected_title === "number" && c.seo) c.seo.selected_title = b.selected_title;
+      save();
+    }
+    return c;
+  }
+  if (p === "/renders/batch") {
+    const ids = (b.clip_ids as string[]) || [];
+    const rs = ids.map((id) => newRender(d, id)); save(); return rs;
+  }
+  if (R(/^\/renders\/([^/]+)$/)) { const r = d.renders.find((x) => x.id === m![1]); if (!r) throw new Error("Render not found"); return enrich(d, tickRender(r)); }
+  if (p === "/renders") return d.renders.map((r) => enrich(d, tickRender(r)));
+  if (R(/^\/brand-kits\/([^/]+)$/)) {
+    const i = d.kits.findIndex((k) => k.id === m![1]);
+    if (M === "DELETE") { d.kits.splice(i, 1); save(); return { ok: true }; }
+    if (M === "PATCH") {
+      if (b.is_default) d.kits.forEach((k) => (k.is_default = false));
+      d.kits[i] = { ...d.kits[i], ...(b as object) }; save();
+    }
+    return d.kits[i];
+  }
+  if (p === "/brand-kits") {
+    if (M === "POST") { const k: BrandKit = { id: `bk${++d.n}`, name: "New kit", handle: "@handle", platform: "youtube", logo_asset_id: null, fonts: [], colors: [], defaults: {}, is_default: false, ...(b as object) }; d.kits.push(k); save(); return k; }
+    return d.kits;
+  }
+  if (R(/^\/assets\/([^/]+)$/) && M === "DELETE") { d.assets = d.assets.filter((a) => a.id !== m![1]); save(); return { ok: true }; }
+  if (p === "/assets") {
+    if (M === "POST") {
+      const fd = body as FormData; const f = fd.get("file") as File; const kind = fd.get("kind") as Asset["kind"];
+      const a: Asset = { id: `a${++d.n}`, kind, name: f.name, url: URL.createObjectURL(f), duration_s: null, license_note: "uploaded" };
+      d.assets.push(a); save(); return a;
+    }
+    const k = q.get("kind"); return d.assets.filter((a) => !k || a.kind === k);
+  }
+  if (p === "/templates") return TEMPLATES;
+  if (p === "/fonts") throw new Error("404");
+  if (p === "/settings") { if (M === "PUT") { const { anthropic_api_key, ...rest } = b as Record<string, unknown>; if (anthropic_api_key) d.settings.anthropic_key_set = true; d.settings = { ...d.settings, ...(rest as object) }; save(); } return d.settings; }
+  throw new Error(`Mock: no route ${M} ${p}`);
+}

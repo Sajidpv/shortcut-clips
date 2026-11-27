@@ -1,0 +1,136 @@
+# Shortcut Clips — build contract (source of truth for worker + web)
+
+Local-only app. No auth, no billing. Worker = Python FastAPI on **127.0.0.1:8787**. Web = Next.js 15 on **localhost:3000**; `next.config` rewrites `/api/:path*` → `http://127.0.0.1:8787/:path*`. All JSON, snake_case.
+
+## Environment
+- Repo root: `~/Documents/shortcut-clips`. Python venv at `.venv/` (already has yt-dlp, faster-whisper, fastapi, uvicorn, anthropic, opencv-python-headless, pillow, numpy, python-multipart, httpx, pytest). Run with `.venv/bin/python`.
+- **ffmpeg 8.1 has NO `subtitles`/`ass`/`drawtext` filters.** Every text/image overlay (captions, handle, logo, text layers, hook title, emoji/stickers) is drawn with **Pillow** into a transparent overlay track (PNG frames per state change → concat demuxer → `.mov` with `png` codec, alpha) and composited with `overlay`. Progress bar = `color` source + `overlay` with x expression. Available: overlay, boxblur, zoompan, amix, sidechaincompress, loudnorm, crop, scale, pad.
+- Fonts: `worker/fonts/` (OFL fonts downloaded from github.com/google/fonts: Montserrat ExtraBold, Bebas Neue, Anton, Poppins Bold, Inter Bold, Permanent Marker) with fallback `/System/Library/Fonts/Supplemental/Impact.ttf`, `Arial Black.ttf`. Emoji: `/System/Library/Fonts/Apple Color Emoji.ttc` (Pillow, size 160 then resize, `embedded_color=True`).
+- Secrets in `.env` (`ANTHROPIC_API_KEY`, optional `OLLAMA_URL` default `http://127.0.0.1:11434`). Never return keys from the API; `GET /settings` returns `anthropic_key_set: bool` only.
+- Data: `data/app.db` (SQLite), `data/projects/<id>/source.mp4`, `audio.wav`, `transcript.json`, `data/renders/<render_id>.mp4|.srt`, `data/assets/<kind>/<file>`. `data/` is gitignored.
+
+## Coordinates
+All positions in the edit spec are **normalised 0..1 of the output frame** (x,y = centre of the element). Font sizes are **fraction of output height** (e.g. 0.055). This lets the web preview (CSS, any size) match the render exactly.
+
+## Edit spec (`clips.edit_spec`, JSON)
+```json
+{
+  "start": 123.4, "end": 168.9,
+  "aspect": "9:16",                      // 9:16 | 1:1 | 4:5 | 16:9
+  "layout": {"mode": "auto_face",         // auto_face | center | fit_blur | split
+             "bg_color": "#000000", "zoom": 1.0},
+  "captions": {
+    "enabled": true, "template_id": "bold_pop",
+    "font": "Montserrat-ExtraBold", "size": 0.06, "color": "#FFFFFF",
+    "highlight_color": "#FFE600", "stroke_color": "#000000", "stroke_width": 0.006,
+    "bg_box": false, "bg_color": "#000000AA",
+    "uppercase": true, "words_per_line": 3, "x": 0.5, "y": 0.72,
+    "animation": "pop",                   // none | pop | karaoke | typewriter | bounce
+    "auto_emoji": false, "keyword_highlight": true,
+    "word_edits": {"17": "AMAZING"}       // index in clip word list -> replacement ("" = hide)
+  },
+  "hook": {"enabled": true, "text": "He didn't expect this...", "duration": 3.0,
+           "style": "bar", "y": 0.12, "font": "Anton", "size": 0.05,
+           "color": "#000000", "bg_color": "#FFFFFF"},
+  "handle": {"enabled": true, "text": "@myhandle", "platform": "youtube", // youtube|tiktok|instagram|x|none
+             "x": 0.5, "y": 0.92, "opacity": 0.85, "size": 0.03, "color": "#FFFFFF",
+             "logo_asset_id": null},
+  "texts": [{"id": "t1", "text": "PART 1", "font": "Bebas-Neue", "size": 0.07,
+             "color": "#FFFFFF", "bg_color": "#E11D48", "x": 0.5, "y": 0.3,
+             "start": 0.0, "end": 2.5, "animation": "pop"}],   // times relative to clip start
+  "stickers": [{"id": "s1", "emoji": "🔥", "asset_id": null, "x": 0.8, "y": 0.2,
+                "size": 0.1, "start": 1.0, "end": 3.0}],
+  "music": {"enabled": false, "asset_id": null, "volume": 0.15, "duck": true,
+            "fade_in": 1.0, "fade_out": 1.5, "offset": 0.0},
+  "effects": {"progress_bar": false, "progress_color": "#FFE600", "auto_zoom": false},
+  "audio": {"remove_silence": false, "remove_fillers": false, "normalize": true},
+  "broll": [],                             // [{asset_id, start, end}] could-have
+  "export": {"resolution": "1080p"}        // 720p | 1080p  (9:16 1080p = 1080x1920)
+}
+```
+`GET /clips/:id` returns the merged spec (defaults + template + brand kit + saved edits). Unknown keys preserved.
+
+## Caption templates — `GET /templates` → `[{id, name, preview_text, spec}]`
+`spec` is a partial `captions` object. Ship 8: `bold_pop`, `karaoke`, `minimal`, `boxed`, `neon`, `typewriter`, `two_tone`, `big_hook` (also turns hook bar on). Original designs only.
+
+## REST API
+| method | path | body / result |
+|---|---|---|
+| GET | `/health` | `{ok, ffmpeg, whisper_models, ollama_up, anthropic_key_set}` |
+| POST | `/projects` | `{url, clip_length: "15-30"\|"30-60"\|"60-90"\|"auto", max_clips: 1..20, language: "auto"\|"en"\|..., ai_provider?: "claude"\|"ollama"}` → project |
+| GET | `/projects` | list, newest first |
+| GET | `/projects/:id` | `{id, youtube_url, title, thumbnail_url, duration_s, status, step, progress (0..1), error, created_at, clip_count}` status: `queued\|downloading\|transcribing\|analyzing\|ready\|error\|cancelled` |
+| GET | `/projects/:id/events` | SSE `data: <project json>` on every change, ends when ready/error |
+| POST | `/projects/:id/cancel`, `/projects/:id/retry` | project |
+| DELETE | `/projects/:id` | `{ok}` |
+| GET | `/projects/:id/transcript` | `{language, words:[{i,w,s,e}]}` (absolute seconds) |
+| GET | `/projects/:id/clips` | `[{id, project_id, start_s, end_s, title, hook, score, reason, hashtags:[...], description, thumbnail_url}]` sorted by score desc |
+| GET/PATCH | `/clips/:id` | clip + `edit_spec`; PATCH body `{edit_spec?, title?, hook?}` (deep-merge edit_spec) |
+| POST | `/clips/:id/duplicate` | new clip |
+| POST | `/clips/:id/render` | `{edit_spec?}` → render `{id, clip_id, status: queued\|rendering\|done\|error, progress, output_url, srt_url, error, created_at}` |
+| POST | `/renders/batch` | `{clip_ids:[...], template_id?, brand_kit_id?}` → renders[] |
+| GET | `/renders` / `/renders/:id` | render(s) incl. clip title, hashtags, description |
+| GET | `/renders/:id/events` | SSE progress |
+| GET | `/media/projects/:id/source.mp4`, `/media/renders/:file`, `/media/assets/...`, `/media/thumbs/...` | files with HTTP Range support |
+| GET/POST/PATCH/DELETE | `/brand-kits[/:id]` | `{id, name, handle, platform, logo_asset_id, fonts, colors, defaults (partial edit_spec), is_default}` |
+| GET | `/assets?kind=music\|logo\|broll\|sticker\|sfx` | `[{id, kind, name, url, duration_s, license_note}]` |
+| POST | `/assets` | multipart `file`, `kind` |
+| DELETE | `/assets/:id` | |
+| GET/PUT | `/settings` | `{ai_provider, claude_model ("claude-sonnet-5-5"), ollama_model ("qwen2.5:7b"), whisper_model ("small"), default_template, default_brand_kit_id, anthropic_key_set}`; PUT may include `anthropic_api_key` (written to .env) |
+
+Errors: `{detail: "human message"}` with 4xx/5xx. Validation: URL must be youtube.com/watch, youtu.be, youtube.com/shorts or /live; video > 3 h rejected with clear message.
+
+## Moment picker
+Input: transcript segmented into sentences with timestamps. Output JSON list `{start, end, title (≤60 chars), hook (≤80, first-3s overlay), score 0-100, reason, hashtags[3-6], description}`. Snap boundaries to sentence start/end, enforce length range, no overlap > 30%, sort desc. Claude via Anthropic SDK tool-use (forced tool) model from settings; Ollama via `/api/chat` with `format` JSON schema. Score blended 85% LLM + 15% audio-energy heuristic. Long transcripts: chunk ~12 min windows with overlap, then merge/rerank.
+
+## Screens (web)
+S01 `/` home (paste link, options, recent projects) · S02 `/projects/[id]` processing → becomes S03 suggestions grid when ready · S04 `/clips/[id]` editor · S05 `/exports` · S06 `/settings` · S07 `/brand` brand kits · S08 `/library` media library.
+Editor left tabs: Captions · Brand · Music · Text · Stickers · Layout · Effects · Audio · Trim. Centre live preview (HTML5 video of source with CSS crop + overlay layers, draggable). Right: transcript (click word = set in/out, double-click = edit word). Top: title, Save, Export.
+
+## SEO pack (added by user request)
+Every clip gets an AI-generated `seo` object, created in the same LLM call as the moment picker and regenerable on demand:
+```json
+"seo": {
+  "titles": [                                   // 5 options, user picks one -> clip.title
+    {"style": "simple",    "text": "He Quit His Job For This #shorts #money"},
+    {"style": "hook",      "text": "..."},
+    {"style": "clickbait", "text": "..."},
+    {"style": "question",  "text": "..."},
+    {"style": "number",    "text": "..."}
+  ],                                            // each ≤ 70 chars INCLUDING exactly 2 trending hashtags at the end
+  "selected_title": 0,
+  "description": "150–300 words: hook first line, keyword-rich summary, 2–3 short paragraphs, call to action (like/subscribe/comment question), then the hashtag line. Natural language, no keyword stuffing.",
+  "hashtags": ["#..."],                         // exactly 10, popular + niche mix, lowercase, no spaces
+  "keywords": ["..."],                          // exactly 10 YouTube tags / search keywords, long-tail included
+  "trend_sources": ["youtube autocomplete: ..."] // what grounded the keywords
+}
+```
+Trending grounding: from the clip's topic, take 2–3 seed phrases and query YouTube search autocomplete (`https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=<seed>`, at most 3 requests per clip, 1 s apart, cached 24 h in SQLite). Feed the suggestions to the LLM as "currently searched phrases" so keywords, hashtags and titles prefer them. If the request fails, generate without it and leave `trend_sources` empty.
+
+API additions:
+- `GET /clips/:id` and `GET /projects/:id/clips` include `seo`.
+- `POST /clips/:id/seo` body `{tone?: "neutral"|"hype"|"funny"|"educational", language?}` → regenerates and returns `seo`.
+- `PATCH /clips/:id` accepts `seo` (user edits) and `selected_title`.
+- Renders include the clip's `seo` so Exports can copy it.
+
+Web:
+- Editor gets a **SEO** tab (and a compact SEO card on each suggestion card in S03): 5 title options as radio cards with style label and character counter (red > 70), a "Regenerate" button with tone select, editable description with word count, 10 hashtag chips and 10 keyword chips (removable, addable, counters), **Copy title / Copy description / Copy hashtags / Copy tags / Copy all** buttons.
+- Exports (S05) show the selected title, description, hashtags and keywords with the same copy buttons, plus "Download .txt" (title, description, hashtags, tags).
+
+## Worker deviations
+- All `*_url` fields (thumbnail_url, output_url, srt_url, asset url) are returned as worker-root paths like `/media/renders/<id>.mp4`; the web must prefix `/api` (the rewrite) when using them in the browser.
+- `GET /templates` items may carry an extra top-level `hook` object (big_hook turns the hook bar on); `spec` stays a pure partial `captions` object.
+- Switching `captions.template_id` via PATCH resets the saved caption keys the new template defines (so the template actually applies); `word_edits` in a PATCH replaces the whole map. `start`/`end` live in clip columns (`start_s`/`end_s`); PATCH `edit_spec.start|end` updates them.
+- `POST /projects` returns 400 up front when the chosen provider is unusable (no `ANTHROPIC_API_KEY`, Ollama not running). Provider `heuristic` exists only in `python -m worker.cli --provider heuristic` (fallback, not in Settings).
+- Renders also include `clip_title`, `hashtags`, `description`, `thumbnail_url`, `seo`.
+- SEO: `seo` is stored per clip; PATCH `seo` is re-normalised (5 titles, 2 trailing hashtags, <=70 chars, 10 hashtags, 10 keywords, 150-300 word description); `selected_title` also sets `clip.title`. Autocomplete cache is table `seo_cache` (24 h).
+- Face detection uses OpenCV Haar cascade (frontal faces only) in a subprocess; sampled every 0.5 s.
+- Video encode uses libx264 (VideoToolbox not used: no CRF control).
+
+## Web requests
+- `PATCH /clips/:id`: arrays (`texts`, `stickers`, `seo.*`) must REPLACE, objects deep-merge. The web never needs to delete keys (a reverted `word_edits` entry is written back as the original word).
+- `GET /fonts` (optional): `["Montserrat-ExtraBold", ...]` or `[{id,name}]`. Web falls back to the six bundled font ids on 404.
+- Text layer `animation` values the web emits: `none|pop|fade|slide|bounce|typewriter`. Template `spec` may carry `hook_enabled: true` or a partial `hook` object (web turns the hook bar on).
+- Render `title` should be the clip's selected SEO title; renders must include `seo`.
+- Web-only route `/projects` lists projects (no API change).
+- AI providers: `ai_provider` is `claude | ollama | basic` ("Basic (no AI)": audio energy + hook-word picker, topic-phrase keyword extraction, template SEO titles/description, autocomplete grounding when reachable). POST /projects and PUT /settings accept `basic`. `GET /health` adds `providers_available` (always includes `basic`; `claude` if a key is set; `ollama` if reachable). Unset `ai_provider` defaults to claude if key set, else ollama if up, else basic. CLI alias `--provider heuristic` = basic.
