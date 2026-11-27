@@ -200,7 +200,9 @@ def test_gemini_mocked_stream(monkeypatch):
     gen = types.ModuleType("google.genai")
     gen.Client = Client
     types_mod = types.SimpleNamespace(HttpOptions=lambda **k: None,
-                                      GenerateContentConfig=lambda **k: types.SimpleNamespace(**k))
+                                      GenerateContentConfig=lambda **k: types.SimpleNamespace(**k),
+                                      ThinkingConfig=lambda **k: types.SimpleNamespace(**k),
+                                      ThinkingLevel=types.SimpleNamespace(LOW="LOW"))
     errs = types.SimpleNamespace(ClientError=type("CE", (Exception,), {}), APIError=type("AE", (Exception,), {}))
     gen.types, gen.errors = types_mod, errs
     google = types.ModuleType("google")
@@ -210,6 +212,7 @@ def test_gemini_mocked_stream(monkeypatch):
     out = providers.gemini_json("p", {"type": "object"}, "gemini-3.5-flash", "k")
     assert out["description"] == "d"
     assert seen["model"] == "gemini-3.5-flash" and seen["config"].response_mime_type == "application/json"
+    assert seen["config"].thinking_config.thinking_level == "LOW" and seen["config"].max_output_tokens > 1500
 
 
 def test_provider_used_by_picker_for_seo_and_pick(monkeypatch):

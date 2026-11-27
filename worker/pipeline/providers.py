@@ -5,6 +5,7 @@ validation and fallbacks. Hard problems raise PickError (bad key, missing binary
 bad JSON) raise LlmSoftError so the caller can fall back to Basic for that call."""
 import glob
 import json
+import logging
 import os
 import re
 import shutil
@@ -13,6 +14,8 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 ALL = ["basic", "ollama", "claude_api", "claude_code", "openai", "gemini"]
 LLM = {"ollama", "claude_api", "claude_code", "openai", "gemini"}
@@ -185,28 +188,40 @@ def gemini_json(prompt, schema, model, api_key, max_tokens=1500, timeout=180, pr
     from google import genai
     from google.genai import errors, types
     client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=int(timeout * 1000)))
-    text = []
+    # Gemini 2.5+/3.x are thinking models: hidden reasoning tokens count toward max_output_tokens, so a tight
+    # limit cuts the JSON off mid-answer. Keep thinking low on 3.x and leave generous headroom for the answer.
+    cfg = dict(response_mime_type="application/json", response_json_schema=schema,
+               max_output_tokens=max_tokens + 8192)
+    if str(model).startswith("gemini-3"):
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+    text, finish = [], None
     try:
         for ch in client.models.generate_content_stream(
-                model=model, contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json",
-                                                   response_json_schema=schema, max_output_tokens=max_tokens)):
+                model=model, contents=prompt, config=types.GenerateContentConfig(**cfg)):
+            for cand in (getattr(ch, "candidates", None) or []):
+                if getattr(cand, "finish_reason", None):
+                    finish = cand.finish_reason
             if ch.text:
                 text.append(ch.text)
                 if meter:
                     meter.add(max(1, len(ch.text) / 4))
     except errors.ClientError as e:
+        if getattr(e, "code", 0) == 404:
+            raise PickError(f"Gemini model '{model}' is not available for this key. Pick another model in Settings.")
         if getattr(e, "code", 0) in (400, 401, 403):
-            raise PickError(f"Gemini rejected the request ({e.code}). Check the API key in Settings.")
+            raise PickError(f"Gemini rejected the request ({e.code}): {str(e)[:200]}")
         raise LlmSoftError(f"Gemini: {e}")
     except errors.APIError as e:
         raise LlmSoftError(f"Gemini: {e}")
     except Exception as e:  # network
         raise LlmSoftError(f"Gemini: {e}")
+    raw = "".join(text)
     try:
-        return extract_json("".join(text))
+        return extract_json(raw)
     except Exception:
-        raise LlmSoftError("Gemini returned invalid JSON.")
+        why = " (the answer was cut off at the token limit)" if finish and "MAX_TOKENS" in str(finish) else ""
+        log.warning("Gemini invalid JSON from %s, finish=%s, %d chars: %r", model, finish, len(raw), raw[-300:])
+        raise LlmSoftError(f"Gemini returned invalid JSON{why}.")
 
 
 # ------------------------------------------------------------------ dispatch
