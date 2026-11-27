@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -92,12 +93,37 @@ def _make_pp_hook(progress_cb):
     return pp
 
 
+def _net_opts() -> dict:
+    """Optional cloud settings: cookies file (written from YTDLP_COOKIES at startup) and proxy."""
+    o = {}
+    ck = paths.DATA / "cookies.txt"
+    if ck.exists() and ck.stat().st_size > 0:
+        o["cookiefile"] = str(ck)
+    if os.environ.get("YTDLP_PROXY", "").strip():
+        o["proxy"] = os.environ["YTDLP_PROXY"].strip()
+    return o
+
+
+def write_cookies_from_env() -> None:
+    """If YTDLP_COOKIES (Netscape cookies.txt contents) is set, write it into the data dir. No-op otherwise."""
+    txt = os.environ.get("YTDLP_COOKIES", "")
+    if not txt.strip():
+        return
+    paths.DATA.mkdir(parents=True, exist_ok=True)
+    f = paths.DATA / "cookies.txt"
+    f.write_text(txt.replace("\r\n", "\n").strip() + "\n")
+    try:
+        f.chmod(0o600)
+    except OSError:
+        pass
+
+
 def _opts(pdir, fmt, name, progress_cb, cancelled):
     return {"quiet": True, "no_warnings": True, "noplaylist": True, "format": fmt,
             "outtmpl": str(pdir / f"{name}.%(ext)s"), "concurrent_fragment_downloads": 8,
             "progress_hooks": [_make_hook(progress_cb, cancelled)],
             "postprocessor_hooks": [_make_pp_hook(progress_cb)],
-            "ffmpeg_location": str(Path(paths.FFMPEG).parent)}
+            "ffmpeg_location": str(Path(paths.FFMPEG).parent), **_net_opts()}
 
 
 def _clear(pdir, name):
@@ -107,7 +133,7 @@ def _clear(pdir, name):
 
 def fetch_info(url: str) -> dict:
     import yt_dlp
-    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True}) as y:
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True, **_net_opts()}) as y:
         try:
             return y.extract_info(url, download=False)
         except Exception as e:

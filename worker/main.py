@@ -25,6 +25,9 @@ from .spec import deep_merge, get_template, load_templates
 
 @asynccontextmanager
 async def lifespan(app):
+    paths.ensure_dirs()
+    from .pipeline import download as _dl
+    _dl.write_cookies_from_env()
     db.init()
     jobs.repair_clip_titles()
     jobs.backfill_originals()

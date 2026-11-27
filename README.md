@@ -1,3 +1,13 @@
+---
+title: Shortcut Clips
+emoji: 🎬
+colorFrom: purple
+colorTo: pink
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Shortcut Clips
 
 Turn a YouTube link into ready-to-post vertical Shorts, entirely on your own Mac.

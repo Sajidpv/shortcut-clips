@@ -14,7 +14,7 @@ DEFAULTS = {
     "claude_code_model": "sonnet",
     "openai_model": "gpt-4.1-mini",
     "gemini_model": "gemini-2.5-flash",
-    "whisper_model": "small",
+    "whisper_model": os.environ.get("SC_WHISPER_MODEL", "small"),
     "ollama_keep_alive": "10m",
     "whisper_engine": "auto",
     "encoder": "auto",
