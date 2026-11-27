@@ -11,13 +11,14 @@ import { Button, Field, inputCls, Spinner, toast } from "./ui";
 
 const LENGTHS = [["auto", "Auto"], ["15-30", "15-30s"], ["30-60", "30-60s"], ["60-90", "60-90s"]] as const;
 
-export function RepickMenu({ project, count, onRepick }: { project: Project; count: number; onRepick: (p: Project) => void }) {
+export function RepickMenu({ project, count: listCount, onRepick }: { project: Project; count: number; onRepick: (p: Project) => void }) {
   const { providers } = useProviders();
   const [open, setOpen] = useState(false);
   const [prov, setProv] = useState<ProviderId | "">("");
   const [len, setLen] = useState<string>("auto");
   const [n, setN] = useState(8);
   const [busy, setBusy] = useState(false);
+  const count = project.clip_count || listCount;
   const ready = (providers || []).filter(usable);
   const chosen = (prov || ready[0]?.id || "basic") as ProviderId;
 

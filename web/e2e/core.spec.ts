@@ -221,8 +221,8 @@ test("settings: one provider panel at a time, test and default", async ({ page }
   await expect(panel.getByText("Anthropic")).toHaveCount(0);
   await expect(panel.getByLabel("API key")).toBeVisible();
   await expect(page.getByText("Anthropic API key")).toHaveCount(0);
-  await page.getByTestId("test-connection").click();
-  await expect(page.getByTestId("test-fail")).toContainText("No API key");
+  await expect(page.getByTestId("test-connection")).toBeDisabled();
+  await expect(page.getByTestId("test-area")).toContainText("Add a key to test");
   await page.getByTestId("provider-claude_api").getByRole("radio").click();
   await expect(panel).toHaveAttribute("data-provider", "claude_api");
   await page.getByTestId("test-connection").click();
@@ -247,6 +247,7 @@ test("home picker: status, inline test, set up link", async ({ page }) => {
 test("project: re-pick with another provider", async ({ page }) => {
   await page.goto("/projects/p_demo");
   await expect(page.getByTestId("picked-by")).toContainText("Claude API");
+  await expect(page.getByTestId("clip-card").first()).toBeVisible();
   await page.getByTestId("repick-open").click();
   await page.getByLabel("Provider").selectOption("basic");
   await page.getByTestId("repick-go").click();

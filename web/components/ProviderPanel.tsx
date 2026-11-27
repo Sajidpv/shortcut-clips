@@ -22,7 +22,8 @@ export function ProviderPanel({ p, isDefault, onDefault }: { p: ProviderState; i
   const models = p.installed_models?.length ? p.installed_models : p.models_suggested || [];
   const cur = p.model || "";
   const isCustom = custom || (!!cur && models.length > 0 && !models.includes(cur));
-  const last = result ?? p.last_test;
+  const stale = p.needs_key && !p.key_set;
+  const last = stale ? null : (result ?? p.last_test);
 
   async function saveModel(m: string) {
     try { await api.providerSave(p.id, { model: m }); await refresh(); toast(`Model set to ${m}`); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
@@ -99,11 +100,11 @@ export function ProviderPanel({ p, isDefault, onDefault }: { p: ProviderState; i
       {p.id !== "basic" && (
         <div className="space-y-2 rounded-xl border border-line bg-bg p-3" data-testid="test-area">
           <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={test} disabled={testing} data-testid="test-connection">{testing ? <Spinner className="!h-3.5 !w-3.5" /> : <FlaskConical size={14} />} Test connection</Button>
-            <span className="text-xs text-muted">{testing ? "Running a small real request…" : testLine(last)}</span>
+            <Button onClick={test} disabled={testing || stale} data-testid="test-connection">{testing ? <Spinner className="!h-3.5 !w-3.5" /> : <FlaskConical size={14} />} Test connection</Button>
+            <span className="text-xs text-muted">{testing ? "Running a small real request…" : stale ? "Add a key to test" : testLine(last)}</span>
           </div>
           {last && last.ok && !testing && <p className="flex items-start gap-2 text-sm text-ok" data-testid="test-ok"><Check size={16} className="mt-0.5 shrink-0" /> Working{last.latency_ms ? ` · ${(last.latency_ms / 1000).toFixed(1)} s` : ""}{last.model ? ` · ${last.model}` : ""}{last.sample ? <span className="text-muted"> — {last.sample}</span> : null}</p>}
-          {last && !last.ok && !testing && <p role="alert" className="flex items-start gap-2 text-sm text-danger" data-testid="test-fail"><AlertTriangle size={16} className="mt-0.5 shrink-0" /> {last.error || "The test failed."}</p>}
+          {last && !last.ok && !testing && <p role="alert" className="flex items-start gap-2 text-sm text-danger" data-testid="test-fail"><AlertTriangle size={16} className="mt-0.5 shrink-0" /> {(last.error || "The test failed.").replace(/ in Settings/gi, "")}</p>}
         </div>
       )}
 

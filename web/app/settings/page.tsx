@@ -96,14 +96,13 @@ function SettingsInner() {
             <HRow label="ffmpeg" ok={!!H.ffmpeg} />
             {providers?.map((p) => (
               <li key={p.id} className="flex items-center justify-between gap-2 py-2" data-testid={`health-${p.id}`}>
-                <span className="min-w-0 truncate">{p.label}</span>
+                <span className="min-w-0"><span className="block truncate">{p.label}</span>{p.id !== "basic" && p.status !== "needs_key" && p.last_test && <span className="block text-[11px] text-muted" data-testid={`health-tested-${p.id}`}>{testLine(p.last_test).replace(/^Tested /, "tested ").replace(" · ", " · ")}</span>}</span>
                 <span className="shrink-0"><Chip tone={tone(p.status)}>{testing[p.id] ? "Testing" : STATUS_LABEL[p.status]}</Chip></span>
               </li>
             ))}
             <li className="py-2 text-muted">Whisper models: {H.whisper_models.join(", ") || "none downloaded"}</li>
           </ul>
         )}
-        {providers && providers.some((p) => p.last_test) && <p className="mt-2 text-xs text-muted">{providers.filter((p) => p.last_test).map((p) => `${p.label}: ${testLine(p.last_test)}`).join(" · ")}</p>}
         <Button size="sm" className="mt-3" onClick={() => { health.reload(); void refresh(); }}>Re-check</Button>
       </aside>
     </div>

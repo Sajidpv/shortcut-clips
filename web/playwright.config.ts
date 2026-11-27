@@ -9,6 +9,6 @@ export default defineConfig({
     command: "NEXT_DIST_DIR=.next-e2e NEXT_PUBLIC_MOCK=1 npx next dev -p 3100",
     url: "http://localhost:3100",
     reuseExistingServer: true,
-    timeout: 120_000,
+    timeout: 240_000,
   },
 });

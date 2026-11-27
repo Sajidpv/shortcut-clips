@@ -38,7 +38,7 @@ export function ProviderGrid({ providers, selected, onSelect, defaultId, disable
               <span className="flex items-center justify-between gap-2"><span className="text-sm font-semibold">{p.label}</span>
                 <span className="flex items-center gap-1">{defaultId && canon(defaultId) === p.id && <span title="Default provider" className="flex items-center gap-0.5 text-[10px] font-semibold uppercase text-accent"><Star size={11} fill="currentColor" /> Default</span>}{on && <Check size={14} className="text-accent" />}</span></span>
               <span className="text-xs text-muted">{p.note}</span>
-              <span className="mt-1 flex flex-wrap items-center gap-2"><Chip tone={tone(p.status)}>{testing[p.id] ? <><Loader2 size={11} className="spin" /> Testing</> : STATUS_LABEL[p.status]}</Chip><span className="text-[11px] text-muted">{p.id === "basic" ? "" : testLine(p.last_test)}</span></span>
+              <span className="mt-1 flex flex-wrap items-center gap-2"><Chip tone={tone(p.status)}>{testing[p.id] ? <><Loader2 size={11} className="spin" /> Testing</> : STATUS_LABEL[p.status]}</Chip><span className="text-[11px] text-muted">{p.id === "basic" ? "" : p.status === "needs_key" ? "Add a key to test" : testLine(p.last_test)}</span></span>
               {blocked && <span className="text-[11px] text-muted">{p.detail || STATUS_LABEL[p.status]}</span>}
             </button>
             {blocked && setupLinks && <div className="border-t border-line px-3 py-2 text-xs"><Link href={`/settings?provider=${p.id}`} className="text-accent underline" data-testid={`setup-${p.id}`}>Set up</Link></div>}

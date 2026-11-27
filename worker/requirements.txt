@@ -1,0 +1,31 @@
+# Shortcut Clips worker: direct dependencies, pinned to the versions the app is developed and tested with.
+# Installed by ./run.sh into .venv (python 3.11+). Dev/test extras live in requirements-dev.txt.
+
+# download, transcription, API
+yt-dlp==2026.11.23
+faster-whisper==1.2.1
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+python-multipart==0.0.34
+python-dotenv==1.2.4
+httpx==0.29.0
+huggingface_hub==2.5.0
+
+# AI providers (all optional at runtime; the SDKs are small)
+anthropic==2.14.0
+openai==3.60.0
+google-genai==3.6.1
+
+# video / image
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+numpy==2.5.5
+
+# Apple Silicon GPU transcription (mlx-whisper itself is installed by ./run.sh with --no-deps,
+# because it lists torch as a dependency that this app does not need).
+mlx==0.32.5; sys_platform == "darwin" and platform_machine == "arm64"
+mlx-metal==0.32.5; sys_platform == "darwin" and platform_machine == "arm64"
+numba==0.68.1; sys_platform == "darwin" and platform_machine == "arm64"
+scipy==1.18.1; sys_platform == "darwin" and platform_machine == "arm64"
+tiktoken==0.14.0; sys_platform == "darwin" and platform_machine == "arm64"
+more-itertools==11.2.1; sys_platform == "darwin" and platform_machine == "arm64"
