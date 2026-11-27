@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ASPECT_RATIO, groupWords, clipWords } from "@/lib/editSpec";
 import { patch, useEditor, usePlayer, videoRef } from "@/lib/editorStore";
-import { mediaUrl, sourceUrl } from "@/lib/api";
+import { api, mediaUrl, sourceUrl } from "@/lib/api";
+import { rectAt, videoStyleFor, type CropPath } from "@/lib/crop";
 import type { Asset, EditSpec, TranscriptWord } from "@/lib/types";
 import { CaptionText, currentGroup } from "./CaptionLayer";
 import { Draggable, FrameContext } from "./Draggable";
@@ -47,7 +48,7 @@ function SlaveVideo({ src, style }: { src: string; style: React.CSSProperties })
   return <video ref={ref} src={src} muted playsInline style={style} />;
 }
 
-export function Preview({ pid, allWords, assets }: { pid: string; allWords: TranscriptWord[]; assets: Asset[] }) {
+export function Preview({ pid, clipId, allWords, assets }: { pid: string; clipId: string; allWords: TranscriptWord[]; assets: Asset[] }) {
   const spec = useEditor((s) => s.spec) as EditSpec;
   const abs = usePlayer((s) => s.abs);
   const muted = usePlayer((s) => s.muted);
@@ -64,6 +65,20 @@ export function Preview({ pid, allWords, assets }: { pid: string; allWords: Tran
   const assetUrl = (id: string | null) => mediaUrl(assets.find((a) => a.id === id)?.url);
 
   const mode = spec.layout.mode;
+  const [crop, setCrop] = useState<{ key: string; data: CropPath | null } | null>(null);
+  const wantsCrop = mode === "auto_face" || mode === "split";
+  const cropKey = `${clipId}|${mode}|${spec.aspect}`;
+  useEffect(() => {
+    if (!wantsCrop) return;
+    let live = true;
+    api.cropPath(clipId, spec.aspect).then((d) => { if (live) setCrop({ key: cropKey, data: d }); });
+    return () => { live = false; };
+  }, [clipId, spec.aspect, wantsCrop, cropKey]);
+  const tracking = wantsCrop && crop?.key !== cropKey;
+  const cp = wantsCrop && crop?.key === cropKey ? crop.data : null;
+  const mainRect = mode === "auto_face" && cp ? rectAt(cp.path, t, cp.source_w) : null;
+  const topRect = mode === "split" && cp?.split ? rectAt(cp.split.top, t, cp.source_w) : null;
+  const botRect = mode === "split" && cp?.split ? rectAt(cp.split.bottom, t, cp.source_w) : null;
   const zoom = spec.layout.zoom * (spec.effects.auto_zoom ? 1 + 0.07 * (0.5 - 0.5 * Math.cos((t / 4) * Math.PI * 2)) : 1);
   const coverW = SRC_ASPECT > A ? (SRC_ASPECT / A) * 100 : 100;
   const coverH = SRC_ASPECT > A ? 100 : (A / SRC_ASPECT) * 100;
@@ -85,17 +100,34 @@ export function Preview({ pid, allWords, assets }: { pid: string; allWords: Tran
       <SlaveVideo src={src} style={{ position: "absolute", left: "50%", top: "50%", width: `${coverW}%`, height: `${coverH}%`, transform: "translate(-50%,-50%) scale(1.15)", filter: "blur(24px) brightness(.6)", objectFit: "cover" }} />
       {masterVideo({ position: "absolute", left: 0, top: `${(100 - containH) / 2}%`, width: "100%", height: `${containH}%`, objectFit: "cover", transform: `scale(${zoom})` })}
     </>);
+  } else if (mode === "split" && topRect && botRect && cp) {
+    const z = { transformOrigin: "50% 50%", transform: `scale(${zoom})` };
+    base = (<>
+      <div className="absolute inset-x-0 top-0 h-1/2 overflow-hidden" style={z}>{masterVideo(videoStyleFor(topRect, cp.source_w, cp.source_h))}</div>
+      <div className="absolute inset-x-0 bottom-0 h-1/2 overflow-hidden border-t-2 border-black">
+        {cp.split?.bottom_mode === "fit" ? (() => {
+          const ha = A * 2, wide = SRC_ASPECT > ha;
+          return (<>
+            <SlaveVideo src={src} style={{ position: "absolute", left: "50%", top: "50%", width: `${wide ? (SRC_ASPECT / ha) * 100 : 100}%`, height: `${wide ? 100 : (ha / SRC_ASPECT) * 100}%`, transform: "translate(-50%,-50%) scale(1.2)", filter: "blur(20px) brightness(.6)", objectFit: "cover" }} />
+            <SlaveVideo src={src} style={{ position: "absolute", left: "50%", top: "50%", width: wide ? "100%" : `${(SRC_ASPECT / ha) * 100}%`, height: wide ? `${(ha / SRC_ASPECT) * 100}%` : "100%", transform: "translate(-50%,-50%)", objectFit: "fill" }} />
+          </>);
+        })() : <div className="absolute inset-0" style={z}><SlaveVideo src={src} style={videoStyleFor(botRect, cp.source_w, cp.source_h)} /></div>}
+      </div>
+    </>);
   } else if (mode === "split") {
     base = (<>
       <div className="absolute inset-x-0 top-0 h-1/2 overflow-hidden">{masterVideo({ position: "absolute", left: "-10%", top: 0, width: `${coverW * 1.15}%`, height: "100%", objectFit: "cover", objectPosition: "25% 50%", transform: `scale(${zoom})` })}</div>
       <div className="absolute inset-x-0 bottom-0 h-1/2 overflow-hidden border-t-2 border-black"><SlaveVideo src={src} style={{ position: "absolute", left: "-60%", top: 0, width: `${coverW * 1.15}%`, height: "100%", objectFit: "cover", objectPosition: "75% 50%", transform: `scale(${zoom})` }} /></div>
     </>);
+  } else if (mainRect && cp) {
+    base = <div className="absolute inset-0 overflow-hidden" style={{ transform: `scale(${zoom})` }}>{masterVideo(videoStyleFor(mainRect, cp.source_w, cp.source_h))}</div>;
   } else {
     base = masterVideo({ position: "absolute", left: "50%", top: "50%", width: `${coverW}%`, height: `${coverH}%`, objectFit: "cover", transform: `translate(-50%,-50%) scale(${zoom})` });
   }
 
   return (
-    <div ref={ref} className="flex h-full w-full items-center justify-center">
+    <div ref={ref} className="relative flex h-full w-full items-center justify-center">
+      {tracking && <span className="absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-xs text-muted" data-testid="tracking-chip"><span className="spin inline-block h-3 w-3 rounded-full border-2 border-accent border-t-transparent" /> Tracking faces…</span>}
       <FrameContext.Provider value={frameRef}>
         <div ref={frameRef} data-testid="preview-frame" data-aspect={spec.aspect}
           className="relative overflow-hidden rounded-lg shadow-2xl ring-1 ring-line"

@@ -32,3 +32,29 @@ def test_srt():
     srt = cap.make_srt(W, 3)
     assert srt.startswith("1\n00:00:00,000 --> ")
     assert "Hello there." in srt
+
+
+def test_merge_hyphen_and_apostrophe_tokens():
+    ws = [{"i": 0, "w": "all", "s": 1.0, "e": 1.2}, {"i": 1, "w": "-nighters", "s": 1.25, "e": 1.8},
+          {"i": 2, "w": "it", "s": 2.0, "e": 2.1}, {"i": 3, "w": "'s", "s": 2.1, "e": 2.2},
+          {"i": 4, "w": "ok", "s": 3.0, "e": 3.2}]
+    out = cap.merge_tokens(ws)
+    assert [w["w"] for w in out] == ["all-nighters", "it's", "ok"]
+    assert out[0]["s"] == 1.0 and out[0]["e"] == 1.8 and [w["i"] for w in out] == [0, 1, 2]
+
+
+def test_caption_words_do_not_touch():
+    import numpy as np
+    from worker import spec as sp
+    from worker.pipeline import overlay
+    s = sp.build_spec({"captions": {"animation": "none", "color": "#FFE600", "highlight_color": "#FFE600",
+                                    "words_per_line": 3, "uppercase": True}})
+    W, H = 1080, 1920
+    words = [{"i": 0, "w": "YEARS", "s": 0, "e": 0.4}, {"i": 1, "w": "AGO", "s": 0.4, "e": 0.8}]
+    el = overlay.CaptionEl(s["captions"], words, W, H)
+    img = overlay.Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    el.draw(img, el.params(0.5))
+    cols = np.array(img.getchannel("A")).max(axis=0) > 0
+    xs = np.where(cols)[0]
+    runs = np.diff(xs)
+    assert runs.max() >= el.px * 0.12  # a clear gap between the two words

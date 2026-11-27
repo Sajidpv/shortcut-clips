@@ -107,7 +107,7 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
           </nav>
           <div className="w-72 shrink-0 overflow-y-auto border-r border-line bg-surface" data-testid="panel">{ready && <Panel />}</div>
           <div className="flex min-w-0 flex-1 flex-col bg-bg">
-            <div className="min-h-0 flex-1 p-4">{ready && <Preview pid={clip.project_id} allWords={words} assets={data.assets} />}</div>
+            <div className="min-h-0 flex-1 p-4">{ready && <Preview pid={clip.project_id} clipId={id} allWords={words} assets={data.assets} />}</div>
             {ready && <PlayerControls />}
           </div>
           <aside className="hidden w-80 shrink-0 border-l border-line bg-surface lg:block" aria-label="Transcript">

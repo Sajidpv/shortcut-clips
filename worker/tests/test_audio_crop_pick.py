@@ -33,7 +33,7 @@ def test_crop_path_smooth_deadzone_and_clamp():
     assert p[-1][1] <= 1920 - 608 and p[-1][1] > p[0][1] - 1
     keys = cropath.simplify(p)
     assert len(keys) <= 40
-    assert "between(t," in cropath.piecewise_expr([(0, 0), (1, 100), (2, 100)])
+    assert "gte(t," in cropath.piecewise_expr([(0, 0), (1, 100), (2, 100)])
 
 
 def test_crop_path_no_face_centres():

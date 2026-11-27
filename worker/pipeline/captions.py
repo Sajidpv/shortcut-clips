@@ -27,6 +27,20 @@ def clean_word(w: str) -> str:
     return re.sub(r"[^\w']", "", w.lower())
 
 
+def merge_tokens(words: list) -> list:
+    """Merge Whisper tokens that start with '-' or an apostrophe ("-nighters", "'s") into the previous word."""
+    out = []
+    for w in words:
+        t = w["w"].strip()
+        if out and t[:1] in ("-", "'", "\u2019") and len(t) > 0:
+            out[-1] = {**out[-1], "w": out[-1]["w"] + t, "e": w["e"]}
+        else:
+            out.append({**w, "w": t})
+    for i, w in enumerate(out):
+        w["i"] = i
+    return out
+
+
 def build_clip_words(words: list, start: float, end: float) -> list:
     """Words overlapping [start,end], times relative to the clip start, index i within the clip."""
     out = []

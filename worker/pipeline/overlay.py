@@ -185,8 +185,10 @@ class CaptionEl:
 
     def _layout(self, g, font, px=None):
         px = px or self.px
-        widths = [font.getlength(w["w"]) + px * 0.06 for w in g]
-        space = px * 0.28
+        sw = int(round(self.c.get("stroke_width", 0) * self.H * px / self.px))
+        # slot = glyph advance + stroke on both sides + tile padding, so strokes of neighbours never touch
+        widths = [font.getlength(w["w"]) + 2 * sw + px * 0.06 for w in g]
+        space = px * 0.22 + 2 * sw
         maxw = self.W * 0.9
         total = sum(widths) + space * (len(g) - 1)
         if total <= maxw or len(g) < 2:

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from . import assets, db, jobs, paths, settings
 from .pipeline import download as dl
-from .pipeline import overlay, pick
+from .pipeline import overlay, pick, transcribe
 from .pipeline import seo as seomod
 from .pipeline import captions as capmod
 from .spec import deep_merge, get_template, load_templates
@@ -219,7 +219,7 @@ def transcript(pid: str):
     f = paths.DATA / "projects" / pid / "transcript.json"
     if not f.exists():
         err(404, "Transcript is not ready yet.")
-    j = json.loads(f.read_text())
+    j = transcribe.load(f)
     return {"language": j["language"], "words": j["words"]}
 
 
@@ -320,6 +320,15 @@ def patch_clip(cid: str, body: dict):
     return clip_json(get_clip(cid), True)
 
 
+@app.get("/clips/{cid}/croppath")
+def clip_croppath(cid: str):
+    c = get_clip(cid)
+    try:
+        return jobs.crop_path(c)
+    except Exception as e:
+        err(500, f"Could not compute the crop path: {e}")
+
+
 @app.post("/clips/{cid}/seo")
 def regenerate_seo(cid: str, body: dict | None = None):
     c = get_clip(cid)
@@ -331,7 +340,7 @@ def regenerate_seo(cid: str, body: dict | None = None):
     tf = paths.DATA / "projects" / c["project_id"] / "transcript.json"
     text = ""
     if tf.exists():
-        ws = capmod.build_clip_words(json.loads(tf.read_text())["words"], c["start_s"], c["end_s"])
+        ws = capmod.build_clip_words(transcribe.load(tf)["words"], c["start_s"], c["end_s"])
         text = " ".join(w["w"] for w in ws)
     old = json.loads(c.get("seo") or "{}")
     try:

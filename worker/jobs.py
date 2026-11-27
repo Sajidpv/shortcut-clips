@@ -124,7 +124,7 @@ def run_project(pid: str):
             transcribe.transcribe(d / "audio.wav", tpath, cfg["whisper_model"], opts.get("language", "auto"),
                                   lambda f: setp(progress=0.28 + 0.4 * f), cancelled)
         check()
-        tr = json.loads(tpath.read_text())
+        tr = transcribe.load(tpath)
         # --- analyze
         cfg = settings.get_settings()
         provider = opts.get("ai_provider") or cfg["ai_provider"]
@@ -170,6 +170,47 @@ def _project_loop():
             traceback.print_exc()
 
 
+# ------------------------------------------------------------------ face tracking / crop path
+def get_faces(clip: dict, spec: dict):
+    """Face samples for the clip range, cached per clip+range (subprocess, cv2 stays out of this process)."""
+    d = pdir(clip["project_id"])
+    f = d / f"faces_{clip['id']}_{spec['start']:.2f}_{spec['end']:.2f}.json"
+    if f.exists():
+        try:
+            return json.loads(f.read_text())
+        except Exception:
+            pass
+    return render.run_facetrack(str(d / "source.mp4"), spec["start"], spec["end"], str(f))
+
+
+def crop_path(clip: dict) -> dict:
+    """Editor-preview crop path in source pixels (relative to clip start); cached per clip+layout."""
+    from .pipeline import framing
+    spec = merged_spec(clip)
+    d = pdir(clip["project_id"])
+    lay = spec["layout"]
+    key = ["v2", lay.get("mode"), lay.get("zoom", 1.0), spec["aspect"], round(spec["start"], 2), round(spec["end"], 2)]
+    cf = d / f"crop_{clip['id']}.json"
+    if cf.exists():
+        try:
+            c = json.loads(cf.read_text())
+            if c.get("key") == key:
+                return c["data"]
+        except Exception:
+            pass
+    info = render.probe(str(d / "source.mp4"))
+    from .spec import output_size
+    W, H = output_size(spec)
+    faces = get_faces(clip, spec) if lay.get("mode") in ("auto_face", "split") else None
+    dur = spec["end"] - spec["start"]
+    pl = framing.plan(faces, lay.get("mode", "auto_face"), info["w"], info["h"], W, H, lay.get("zoom", 1.0), dur)
+    step = (faces or {}).get("step") or 0.25
+    data = framing.croppath_json(pl, info["w"], info["h"], step)
+    data["detector"] = (faces or {}).get("detector")
+    cf.write_text(json.dumps({"key": key, "data": data}))
+    return data
+
+
 # ------------------------------------------------------------------ renders
 def run_render(rid: str):
     r = db.one("SELECT * FROM renders WHERE id=?", (rid,))
@@ -181,7 +222,7 @@ def run_render(rid: str):
         db.update("renders", rid, status="rendering", progress=0.02, error="")
         src = paths.DATA / "projects" / clip["project_id"] / "source.mp4"
         info = render.probe(str(src))
-        tr = json.loads((src.parent / "transcript.json").read_text())
+        tr = transcribe.load(src.parent / "transcript.json")
         from .pipeline import captions as cap
         words = cap.build_clip_words(tr["words"], spec["start"], spec["end"])
         work = paths.DATA / "tmp" / rid
@@ -189,7 +230,7 @@ def run_render(rid: str):
         work.mkdir(parents=True)
         faces = None
         if spec["layout"]["mode"] in ("auto_face", "split"):
-            faces = render.run_facetrack(str(src), spec["start"], spec["end"], str(work / "faces.json"))
+            faces = get_faces(clip, spec)
         db.update("renders", rid, progress=0.05)
         music = assets.asset_abs_path(spec["music"].get("asset_id")) if spec["music"].get("enabled") else None
         out = paths.DATA / "renders" / f"{rid}.mp4"

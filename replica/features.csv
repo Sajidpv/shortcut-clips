@@ -31,7 +31,7 @@ Auto-ducking music under speech,music,must,yes,yes,sidechaincompress
 Text overlay layers with timing and animation,text,must,yes,yes,S04
 Hook title overlay first seconds,text,must,yes,yes,S04
 Aspect ratios 9:16 1:1 4:5 16:9,layout,must,yes,yes,S04
-Auto face tracking reframe,layout,must,yes,partial,S04; Haar frontal-only; YuNet + speaker tracking upgrade in progress
+Auto face tracking reframe,layout,must,yes,yes,S04; YuNet + active-speaker tracking; 100% detection on TED clip
 Center crop / fit with blurred background / split,layout,must,yes,yes,S04
 Progress bar,effects,must,yes,yes,S04
 Auto zoom punch-ins,effects,should,yes,yes,S04
@@ -41,8 +41,8 @@ Loudness normalise,audio,must,yes,yes,S04
 Emoji/sticker overlays,extras,should,yes,yes,S04
 B-roll from uploads,extras,could,yes,partial,"worker renders it; library tab only, no editor UI"
 Transcript-based trim + drag handles + extend,trim,must,yes,yes,S04
-Duplicate/split clip,trim,should,yes,partial,S04; duplicate yes; split not built
-Live preview matching render,editor,must,yes,partial,S04; auto_face preview uses centre crop until /croppath lands
+Duplicate/split clip,trim,should,yes,yes,S04; split at playhead verified
+Live preview matching render,editor,must,yes,yes,S04; preview follows /croppath
 Export 720p/1080p MP4,export,must,yes,yes,S05
 SRT download,export,must,yes,yes,S05
 Exports library with download + copy title/hashtags,export,must,yes,yes,S05

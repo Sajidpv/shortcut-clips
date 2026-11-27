@@ -1,10 +1,10 @@
 "use client";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Copy, Pause, Play, Plus, Trash2, Upload } from "lucide-react";
+import { Copy, Pause, Play, Plus, Scissors, Trash2, Upload } from "lucide-react";
 import { api, mediaUrl } from "@/lib/api";
 import { deepMerge, fmtTime, withDefaults } from "@/lib/editSpec";
-import { patch, useEditor, useSeo } from "@/lib/editorStore";
+import { patch, useEditor, usePlayer, useSeo } from "@/lib/editorStore";
 import { SeoEditor } from "../Seo";
 import type { AssetKind, CaptionsSpec, EditSpec, Platform, Sticker, TextLayer } from "@/lib/types";
 import { Button, ColorInput, Field, inputCls, Select, Slider, toast, Toggle } from "../ui";
@@ -260,7 +260,7 @@ export function LayoutPanel() {
   const spec = useEditor((s) => s.spec!);
   const set = (p: Partial<EditSpec["layout"]>) => patch("layout", p);
   const A: EditSpec["aspect"][] = ["9:16", "1:1", "4:5", "16:9"];
-  const modes: [EditSpec["layout"]["mode"], string, string][] = [["auto_face", "Auto face", "Follows the speaker (centre in preview)"], ["center", "Center crop", "Crops to the middle"], ["fit_blur", "Fit + blur", "Whole video over a blurred copy"], ["split", "Split", "Two crops stacked"]];
+  const modes: [EditSpec["layout"]["mode"], string, string][] = [["auto_face", "Auto face", "Follows whoever is speaking"], ["center", "Center crop", "Crops to the middle"], ["fit_blur", "Fit + blur", "Whole video over a blurred copy"], ["split", "Split", "Two crops stacked"]];
   return (
     <>
       <Sec title="Aspect ratio">
@@ -302,12 +302,29 @@ export function AudioPanel() {
 // ---------------- Trim
 export function TrimPanel() {
   const spec = useEditor((s) => s.spec!);
-  const { clipId, maxEnd } = useEditorData();
+  const { clipId, maxEnd, setTitle } = useEditorData();
   const router = useRouter();
   const setRange = (start: number, end: number) => {
     start = Math.max(0, +start.toFixed(2)); end = Math.min(maxEnd, +end.toFixed(2));
     if (end - start < 1) return;
     useEditor.getState().update((d) => ({ ...d, start, end }), "trim");
+  };
+  const playhead = usePlayer((s) => s.abs);
+  const tooClose = playhead - spec.start < 1 || spec.end - playhead < 1;
+  const split = async () => {
+    const ph = +playhead.toFixed(2), end = spec.end;
+    try {
+      const copy = await api.duplicateClip(clipId);
+      const cur = (await api.clip(clipId)).title;
+      const pm = cur.match(/^(.*) \(Part (\d+)\)$/);
+      const base = pm ? pm[1] : cur, n = pm ? +pm[2] : 1;
+      const t1 = `${base} (Part ${n})`, t2 = `${base} (Part ${n + 1})`;
+      await api.patchClip(copy.id, { edit_spec: { start: ph, end }, title: t2 });
+      await api.patchClip(clipId, { edit_spec: { end: ph }, title: t1 });
+      setTitle(t1);
+      useEditor.getState().update((d) => ({ ...d, end: ph }), "trim");
+      toast("Clip split at playhead", { href: `/clips/${copy.id}`, linkLabel: "Open part 2" });
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
   };
   const nudge = [-5, -0.5, 0.5, 5];
   const row = (label: string, val: number, on: (d: number) => void, set: (v: number) => void, tid: string) => (
@@ -325,6 +342,7 @@ export function TrimPanel() {
         <p className="text-xs text-muted">Tip: shift-click a transcript word to set the start, alt-click to set the end.</p>
       </Sec>
       <Sec title="Clip">
+        <Button data-testid="split" disabled={tooClose} onClick={split} title={tooClose ? "Move the playhead at least 1 s from either edge" : undefined}><Scissors size={14} /> Split at playhead</Button>
         <Button onClick={async () => { try { const c = await api.duplicateClip(clipId); toast("Clip duplicated", { href: `/clips/${c.id}`, linkLabel: "Open copy" }); router.refresh(); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } }}><Copy size={14} /> Duplicate clip</Button>
       </Sec>
     </>

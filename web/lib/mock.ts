@@ -177,6 +177,12 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
     const c = clipOf(d, m![1]); const id = `c${++d.n}`;
     d.clips[id] = { ...JSON.parse(JSON.stringify(c)), id, title: c.title + " (copy)" }; save(); return d.clips[id];
   }
+  if (R(/^\/clips\/([^/]+)\/croppath$/)) {
+    const c = clipOf(d, m![1]); const A = q.get("aspect") === "1:1" ? 1 : q.get("aspect") === "4:5" ? 0.8 : q.get("aspect") === "16:9" ? 16 / 9 : 9 / 16;
+    const SW = 1920, SH = 1080, dur = c.end_s - c.start_s, h = SH, w = Math.min(SW, SH * A);
+    const mk = (cw: number, off: number) => Array.from({ length: Math.ceil(dur * 5) + 1 }, (_, i) => { const t = i / 5; const cut = t > dur / 2 ? 0.55 : 0.2; return { t, x: Math.max(0, Math.min(SW - cw, SW * cut - cw / 2 + Math.sin(t + off) * 40)), y: 0, w: cw, h }; });
+    return { fps_sample: 5, source_w: SW, source_h: SH, mode: "auto_face", path: mk(w, 0), split: { top: mk(SH * A * 2 > SW ? SW : SH * A * 2, 0).map((r) => ({ ...r, h: r.w / (A * 2) })), bottom: mk(SH * A * 2 > SW ? SW : SH * A * 2, 2).map((r) => ({ ...r, h: r.w / (A * 2) })) } };
+  }
   if (R(/^\/clips\/([^/]+)\/seo$/)) { const c = clipOf(d, m![1]); await sleep(500); d.n++; c.seo = mockSeo(c.title, String(b.tone || "neutral"), d.n); save(); return c.seo; }
   if (R(/^\/clips\/([^/]+)\/render$/)) { const r = newRender(d, m![1], b.edit_spec); save(); return r; }
   if (R(/^\/clips\/([^/]+)$/)) {

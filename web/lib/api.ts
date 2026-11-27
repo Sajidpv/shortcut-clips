@@ -49,6 +49,7 @@ export const api = {
   clip: (id: string) => req<Clip & { edit_spec: EditSpec }>("GET", `/clips/${id}`),
   patchClip: (id: string, b: { edit_spec?: DeepPartial<EditSpec> | Record<string, unknown>; title?: string; hook?: string; seo?: import("./types").Seo; selected_title?: number }) => req<Clip & { edit_spec: EditSpec }>("PATCH", `/clips/${id}`, b),
   regenSeo: (id: string, b: { tone?: import("./types").SeoTone; language?: string }) => req<import("./types").Seo>("POST", `/clips/${id}/seo`, b),
+  cropPath: async (id: string, aspect: string): Promise<import("./crop").CropPath | null> => { try { return await req("GET", `/clips/${id}/croppath?aspect=${encodeURIComponent(aspect)}`); } catch { return null; } },
   duplicateClip: (id: string) => req<Clip>("POST", `/clips/${id}/duplicate`),
   renderClip: (id: string, edit_spec?: EditSpec) => req<Render>("POST", `/clips/${id}/render`, edit_spec ? { edit_spec } : {}),
   batchRender: (b: { clip_ids: string[]; template_id?: string; brand_kit_id?: string }) => req<Render[]>("POST", "/renders/batch", b),

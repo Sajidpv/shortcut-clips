@@ -65,6 +65,18 @@ test("core flow in mock mode", async ({ page }) => {
   await page.getByTestId("tab-captions").click();
   await page.screenshot({ path: `${SHOTS}/S04-editor.png` });
 
+  // split at playhead
+  await page.getByTestId("tab-trim").click();
+  await expect(page.getByTestId("split")).toBeDisabled();
+  await page.getByLabel("Scrub").fill(String(await page.getByTestId("trim-start").inputValue().then((v) => +v + 8)));
+  await expect(page.getByTestId("split")).toBeEnabled();
+  await page.getByTestId("split").click();
+  await expect(page.getByText("Clip split at playhead")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open part 2" })).toBeVisible();
+  await page.getByTestId("tab-layout").click();
+  await page.getByRole("button", { name: /Split/ }).click();
+  await expect(page.getByTestId("source-video")).toHaveCount(0); // mock has no video; overlays only
+
   // SEO tab: pick a title, regenerate, copy all
   await page.getByTestId("tab-seo").click();
   await expect(page.getByTestId("seo-title-0")).toBeVisible();

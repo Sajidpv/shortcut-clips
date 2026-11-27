@@ -29,40 +29,26 @@ class Ctx:
     extra: dict = field(default_factory=dict)
 
 
-def even(n):
-    return max(2, int(n) // 2 * 2)
+from . import framing
+from .framing import crop_geom, even  # noqa: F401  (re-exported for tests)
 
 
-def crop_geom(src_w, src_h, W, H, zoom=1.0):
-    a = W / H
-    if src_w / src_h > a:
-        ch, cw = src_h, src_h * a
-    else:
-        cw, ch = src_w, src_w / a
-    z = max(1.0, float(zoom or 1.0))
-    return even(cw / z), even(ch / z)
-
-
-def _x_expr(ctx, cw):
-    faces = ctx.faces
-    if not faces or not faces.get("samples"):
-        return f"{(ctx.src_w - cw) / 2:.1f}"
-    path = cropath.smooth_path(faces["samples"], ctx.src_w, cw)
-    return cropath.piecewise_expr(cropath.simplify(path))
+def _x(pane):
+    return cropath.piecewise_expr(pane["keys"]) if len(pane.get("keys", [])) > 1 else f"{pane['x']:.1f}"
 
 
 def layout_chain(ctx, W, H):
-    """Returns list of filter-graph statements taking [src] to [lay]."""
+    """Returns filter-graph statements taking [src] to [lay]."""
     lay = ctx.spec["layout"]
     mode = lay.get("mode", "auto_face")
     sw, sh = ctx.src_w, ctx.src_h
-    bg = lay.get("bg_color", "#000000").lstrip("#")[:6]
     zoom = lay.get("zoom", 1.0)
+    dur = float(ctx.spec["end"]) - float(ctx.spec["start"])
+    pl = framing.plan(ctx.faces, mode, sw, sh, W, H, zoom, dur)
+    ctx.extra["plan"] = pl
     if mode in ("center", "auto_face"):
-        cw, ch = crop_geom(sw, sh, W, H, zoom)
-        x = f"{(sw - cw) / 2:.1f}" if mode == "center" else _x_expr(ctx, cw)
-        y = f"{(sh - ch) / 2:.1f}"
-        return [f"[src]crop={cw}:{ch}:x='{x}':y={y},scale={W}:{H}:flags=lanczos,setsar=1[lay]"]
+        p = pl["pane"]
+        return [f"[src]crop={p['cw']}:{p['ch']}:x='{_x(p)}':y={p['y']:.1f},scale={W}:{H}:flags=lanczos,setsar=1[lay]"]
     if mode == "fit_blur":
         return [
             "[src]split=2[bgs][fgs]",
@@ -70,45 +56,20 @@ def layout_chain(ctx, W, H):
             f"[fgs]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos[fgb]",
             "[bgb][fgb]overlay=(W-w)/2:(H-h)/2,setsar=1[lay]",
         ]
-    if mode == "split":
-        hh = even(H // 2)
-        hb = H - hh
-        samples = (ctx.faces or {}).get("samples", [])
-        lc, lcy = cropath.side_centre(samples, "left", 0.25)
-        rc, rcy = cropath.side_centre(samples, "right", 0.75)
-        has_l = any(f["cx"] < 0.5 for s in samples for f in s["faces"])
-        has_r = any(f["cx"] >= 0.5 for s in samples for f in s["faces"])
-
-        def geom(ph):
-            cw = even(sw * 0.5 / max(1.0, float(zoom or 1)))
-            ch = cw * ph / W
-            if ch > sh:
-                ch = sh
-                cw = even(ch * W / ph)
-            return int(cw), even(ch)
-
-        cwt, cht = geom(hh)
-        cwb, chb = geom(hb)
-
-        def static(c, cy, cw, ch):
-            x = min(max(0, c * sw - cw / 2), sw - cw)
-            y = min(max(0, cy * sh - ch / 2), sh - ch)
-            return f"{x:.1f}", f"{y:.1f}"
-
-        if has_l and has_r or not samples or not (has_l or has_r):
-            xt, yt = static(lc, lcy, cwt, cht)
-            xb, yb = static(rc, rcy, cwb, chb)
-        else:  # one speaker: tracked top, centre bottom
-            xt = _x_expr(ctx, cwt)
-            yt = f"{(sh - cht) / 2:.1f}"
-            xb, yb = static(0.5, 0.45, cwb, chb)
-        return [
-            "[src]split=2[s1][s2]",
-            f"[s1]crop={cwt}:{cht}:x='{xt}':y={yt},scale={W}:{hh}:flags=lanczos[top]",
-            f"[s2]crop={cwb}:{chb}:x='{xb}':y={yb},scale={W}:{hb}:flags=lanczos[bot]",
-            "[top][bot]vstack=inputs=2,setsar=1[lay]",
-        ]
-    raise ValueError(f"unknown layout mode {mode}")
+    hh = even(H // 2)
+    hb = H - hh
+    t, b = pl["top"], pl["bottom"]
+    g = ["[src]split=2[s1][s2]",
+         f"[s1]crop={t['cw']}:{t['ch']}:x='{_x(t)}':y={t['y']:.1f},scale={W}:{hh}:flags=lanczos[top]"]
+    if b.get("fit"):  # single speaker: wide shot fitted over a blurred copy
+        g += ["[s2]split=2[b1][b2]",
+              f"[b1]scale={W}:{hb}:force_original_aspect_ratio=increase,crop={W}:{hb},boxblur=20:5[bbg]",
+              f"[b2]scale={W}:{hb}:force_original_aspect_ratio=decrease:flags=lanczos[bfg]",
+              "[bbg][bfg]overlay=(W-w)/2:(H-h)/2[bot]"]
+    else:
+        g.append(f"[s2]crop={b['cw']}:{b['ch']}:x='{_x(b)}':y={b['y']:.1f},scale={W}:{hb}:flags=lanczos[bot]")
+    g.append("[top][bot]vstack=inputs=2,setsar=1[lay]")
+    return g
 
 
 def prepare(ctx: Ctx):
