@@ -51,7 +51,7 @@ export type ProjectStatus = "queued" | "downloading" | "transcribing" | "analyzi
 export interface Project {
   id: string; youtube_url: string; title: string; thumbnail_url: string | null;
   duration_s: number; status: ProjectStatus; step: string | null; progress: number;
-  error: string | null; created_at: number | string; clip_count: number;
+  error: string | null; error_code?: string | null; created_at: number | string; clip_count: number;
 }
 export interface NewProjectBody {
   url: string; clip_length: "15-30" | "30-60" | "60-90" | "auto"; max_clips: number;
@@ -86,5 +86,16 @@ export interface Settings {
 }
 export type ProviderId = "claude" | "ollama" | "basic";
 export type ProviderInfo = boolean | string | { available?: boolean; ok?: boolean; reason?: string | null };
-export interface Health { ok: boolean; ffmpeg: boolean | string; whisper_models: string[]; ollama_up: boolean; anthropic_key_set: boolean; providers_available?: Partial<Record<ProviderId, ProviderInfo>> | ProviderId[] }
+export interface Health { ok: boolean; ffmpeg: boolean | string; whisper_models: string[]; ollama_up: boolean; anthropic_key_set: boolean; ollama_models?: string[]; ollama_model_ready?: boolean; providers_available?: Partial<Record<ProviderId, ProviderInfo>> | ProviderId[] }
 export interface FontInfo { id: string; name: string }
+
+// ---- Setup & dependency management
+export interface SetupItem { id: string; label: string; status: string; detail?: string | null; actions: string[]; progress?: number }
+export interface SetupState { items: SetupItem[]; ready_providers: ProviderId[]; can_start: boolean }
+export type TaskKind = "ollama_pull" | "whisper_download" | "ytdlp_update" | "face_model_download" | "music_generate";
+export interface SetupTask { id: string; kind: TaskKind; target: string | null; status: "running" | "done" | "error" | "cancelled"; progress: number; detail: string | null; error: string | null }
+export interface OllamaModels {
+  installed: { name: string; size_bytes: number; modified: string | number }[];
+  recommended: { name: string; size_gb: number; ram_gb: number; note?: string }[]; system_ram_gb: number;
+}
+export interface WhisperModel { name: string; engine: string; size_mb: number; downloaded: boolean }

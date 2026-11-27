@@ -117,3 +117,34 @@ test("other routes render", async ({ page }) => {
   await page.goto("/settings");
   await page.screenshot({ path: `${SHOTS}/S06-settings.png` });
 });
+
+test("provider failure offers Retry with Basic", async ({ page }) => {
+  await page.goto("/projects/p_err");
+  await expect(page.getByRole("alert").filter({ hasText: "Something went wrong" })).toContainText("ollama pull");
+  await expect(page.getByText("reuses the downloaded video")).toBeVisible();
+  await expect(page.getByTestId("retry-basic")).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/S02-error.png` });
+  await page.getByTestId("retry-basic").click();
+  await expect(page.getByTestId("clip-card").first()).toBeVisible({ timeout: 20_000 });
+  await page.goto("/");
+  await expect(page.getByText("Ollama model not downloaded").first()).toBeVisible();
+  await expect(page.getByText("ollama pull").first()).toBeVisible();
+});
+
+test("setup: download Ollama model then start is enabled", async ({ page }) => {
+  await page.goto("/setup");
+  await expect(page.getByTestId("setup-list")).toBeVisible();
+  await expect(page.getByTestId("setup-ollama")).toHaveAttribute("data-status", "model_missing");
+  await expect(page.getByTestId("setup-whisper")).toHaveAttribute("data-status", "missing");
+  await expect(page.getByTestId("setup-ytdlp")).toHaveAttribute("data-status", "outdated");
+  await page.getByTestId("setup-whisper").getByTestId("act-whisper").click();
+  await expect(page.getByTestId("setup-whisper")).toHaveAttribute("data-status", "downloading");
+  await page.getByTestId("pull-qwen2.5:7b").click();
+  await expect(page.getByTestId("task-bar").first()).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/S09-setup.png` });
+  await expect(page.getByTestId("installed-qwen2.5:7b")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("setup-ollama")).toHaveAttribute("data-status", "ok");
+  await page.goto("/");
+  await page.getByRole("radio", { name: "Local Ollama" }).click();
+  await expect(page.getByTestId("get-clips")).toBeEnabled();
+});

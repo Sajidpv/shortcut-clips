@@ -4,6 +4,7 @@ import queue
 import shutil
 import subprocess
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from .spec import build_spec, deep_merge
 project_q: "queue.Queue[str]" = queue.Queue()
 render_q: "queue.Queue[str]" = queue.Queue()
 _started = False
+MAX_RENDER_THREADS = 8
 
 
 # ------------------------------------------------------------------ helpers
@@ -90,7 +92,7 @@ def run_project(pid: str):
     opts = json.loads(p["options"])
     d = pdir(pid)
     try:
-        db.update("projects", pid, cancel=0, error="")
+        db.update("projects", pid, cancel=0, error="", error_code="")
         # --- download
         if not (d / "source.mp4").exists():
             setp("downloading", "Fetching video info", 0.01)
@@ -108,32 +110,124 @@ def run_project(pid: str):
                     thumb = f"/media/thumbs/p_{pid}.jpg"
                 except Exception:
                     thumb = info["thumbnail"]
-            setp(title=info.get("title") or "Untitled", duration_s=dur, thumbnail_url=thumb)
-            setp("downloading", "Downloading video", 0.03)
+            meta = {"channel": info.get("channel") or info.get("uploader") or "",
+                    "tags": (info.get("tags") or [])[:20], "categories": info.get("categories") or [],
+                    "description": (info.get("description") or "")[:500]}
+            setp(title=info.get("title") or "Untitled", duration_s=dur, thumbnail_url=thumb, meta=meta)
             check()
-            dl.download(p["youtube_url"], d, lambda f: setp(progress=0.03 + 0.22 * f), cancelled)
+        # --- audio + video in parallel: transcription starts as soon as the audio is down
+        st = {"fa": 0.0, "fx": 0.0, "ft": 0.0, "fv": 0.0, "phase": "", "vtext": "", "atext": "", "ttext": ""}
+        last = [0.0]
+
+        def report(force=False, status=None):
+            now = time.time()
+            if not force and now - last[0] < 0.5:  # ~2 DB writes / s
+                return
+            last[0] = now
+            if st["phase"] == "audio":
+                step = f"Downloading audio: {st['atext']}".rstrip(": ")
+            elif st["phase"] == "transcribe":
+                step = st["ttext"] + (f" · video {st['vtext']}" if st["vtext"] and st["fv"] < 1 else "")
+            else:
+                step = st["vtext"] and f"Downloading video: {st['vtext']}" or "Downloading video"
+            if st.get("merging"):
+                step = "Merging audio and video…"
+            setp(status, step, 0.02 + 0.04 * st["fa"] + 0.02 * st["fx"] + 0.45 * st["ft"] + 0.2 * st["fv"])
+
+        def vcb(f, text=""):
+            st["fv"] = f * 0.95
+            st["vtext"] = text
+            report()
+
+        vthread, verr = None, []
+        if not (d / "source.mp4").exists():
+            split = not (d / "audio.wav").exists()
+
+            def video_job():
+                try:
+                    (dl.download_video_only if split else dl.download)(p["youtube_url"], d, vcb, cancelled)
+                except BaseException as e:  # noqa: BLE001 - reported after join
+                    verr.append(e)
+
+            st["phase"] = "video"
+            report(True, "downloading")
+            vthread = threading.Thread(target=video_job, daemon=True, name="video-dl")
+            vthread.start()
         if not (d / "audio.wav").exists():
-            setp("downloading", "Extracting audio", 0.26)
+            st["phase"] = "audio"
+
+            def acb(f, text=""):
+                st["fa"], st["atext"] = f, text
+                report()
+
+            dl.download_audio(p["youtube_url"], d, acb, cancelled)
+            st["fa"] = 1.0
+            st["atext"] = "extracting"
+            report(True)
             dl.extract_audio(d)
+        st["fa"] = st["fx"] = 1.0
         check()
         # --- transcribe
         tpath = d / "transcript.json"
         if not tpath.exists():
             cfg = settings.get_settings()
-            setp("transcribing", f"Transcribing ({cfg['whisper_model']})", 0.28)
+            eng = transcribe.resolve_engine(cfg["whisper_engine"], cfg["whisper_model"])
+            st["phase"], st["ttext"] = "transcribe", f"Transcribing ({cfg['whisper_model']}, {eng})"
+            report(True, "transcribing")
+
+            def tcb(f):
+                st["ft"] = f
+                report()
+
             transcribe.transcribe(d / "audio.wav", tpath, cfg["whisper_model"], opts.get("language", "auto"),
-                                  lambda f: setp(progress=0.28 + 0.4 * f), cancelled)
+                                  tcb, cancelled, cfg["whisper_engine"])
+        st["ft"] = 1.0
         check()
+        if vthread is not None:
+            st["phase"] = "video"
+            report(True, "downloading")
+            while vthread.is_alive():  # keep reporting while the video finishes
+                vthread.join(0.5)
+                report()
+                check()
+            if verr and isinstance(verr[0], (dl.Cancelled, transcribe.Cancelled)):
+                raise verr[0]
+            if not (d / "source.mp4").exists():
+                st["merging"] = True
+                report(True)
+                try:
+                    if verr:
+                        raise verr[0]
+                    dl.merge_av(d)
+                except Exception:  # split download/merge failed -> classic single download
+                    st["merging"] = False
+                    dl.download(p["youtube_url"], d, vcb, cancelled)
+        st["fv"] = 1.0
+        st["merging"] = False
         tr = transcribe.load(tpath)
         # --- analyze
         cfg = settings.get_settings()
         provider = opts.get("ai_provider") or cfg["ai_provider"]
-        setp("analyzing", f"Finding the best moments ({provider})", 0.7)
+        setp("analyzing", f"Finding the best moments ({provider})", 0.75)
         pr = db.one("SELECT duration_s FROM projects WHERE id=?", (pid,))
+        prow = db.one("SELECT title, meta FROM projects WHERE id=?", (pid,)) or {}
+        if (prow.get("meta") or "{}") in ("{}", ""):  # older projects: fetch the video context now
+            try:
+                info = dl.fetch_info(p["youtube_url"])
+                m = {"channel": info.get("channel") or info.get("uploader") or "", "tags": (info.get("tags") or [])[:20],
+                     "categories": info.get("categories") or [], "description": (info.get("description") or "")[:500]}
+                db.update("projects", pid, meta=m)
+                prow = dict(prow, meta=json.dumps(m))
+            except Exception:
+                pass
+
+        def acb(f, text=None):
+            check()
+            setp(step=text, progress=0.75 + 0.2 * f)
+
         picks = pick.pick_clips(tr["words"], pr["duration_s"] or tr.get("duration", 0), d / "audio.wav", opts, cfg,
-                                settings.anthropic_key(), settings.ollama_url(),
-                                lambda f: (check(), setp(progress=0.7 + 0.25 * f)),
-                                (db.one('SELECT title FROM projects WHERE id=?', (pid,)) or {}).get('title', ''))
+                                settings.anthropic_key(), settings.ollama_url(), acb, prow.get("title", ""),
+                                d / "source.mp4", json.loads(prow.get("meta") or "{}"))
         check()
         if not picks:
             raise RuntimeError("The AI did not return any usable clips. Try again or change the clip length.")
@@ -155,7 +249,7 @@ def run_project(pid: str):
     except (_Cancel, dl.Cancelled, transcribe.Cancelled):
         setp("cancelled", "Cancelled")
     except pick.PickError as e:
-        setp("error", "Analyzing", error=str(e))
+        setp("error", "Analyzing", error=str(e), error_code="provider_failed")
     except Exception as e:
         traceback.print_exc()
         setp("error", None, error=str(e)[:500] or e.__class__.__name__)
@@ -234,11 +328,19 @@ def run_render(rid: str):
         db.update("renders", rid, progress=0.05)
         music = assets.asset_abs_path(spec["music"].get("asset_id")) if spec["music"].get("enabled") else None
         out = paths.DATA / "renders" / f"{rid}.mp4"
+        enc = render.encoder_for(settings.get_settings()["encoder"])
         ctx = render.Ctx(spec, str(src), info["w"], info["h"], words, str(out), work, info["has_audio"], faces,
-                         assets.asset_abs_path, music_path=music)
+                         assets.asset_abs_path, music_path=music, encoder=enc)
         cmd, out_dur, srt, _ = render.prepare(ctx)
         db.update("renders", rid, progress=0.1)
-        render.run(cmd, out_dur, lambda f: db.update("renders", rid, progress=0.1 + 0.88 * f))
+        prog = lambda f: db.update("renders", rid, progress=0.1 + 0.88 * f)
+        try:
+            render.run(cmd, out_dur, prog)
+        except Exception:
+            if enc != "videotoolbox":
+                raise
+            print("VideoToolbox encode failed, falling back to libx264")
+            render.run(render.swap_encoder(cmd, "x264"), out_dur, prog)
         (paths.DATA / "renders" / f"{rid}.srt").write_text(srt)
         shutil.rmtree(work, ignore_errors=True)
         db.update("renders", rid, status="done", progress=1.0, output_url=f"/media/renders/{rid}.mp4",
@@ -248,13 +350,34 @@ def run_render(rid: str):
         db.update("renders", rid, status="error", error=str(e)[-500:])
 
 
+_render_cv = threading.Condition()
+_render_running = 0
+
+
+def render_limit() -> int:
+    try:
+        return max(1, int(settings.get_settings()["render_concurrency"]))
+    except Exception:
+        return 1
+
+
 def _render_loop():
+    """MAX_RENDER_THREADS threads share the queue; at most `render_concurrency` (live setting) run at once."""
+    global _render_running
     while True:
         rid = render_q.get()
+        with _render_cv:
+            while _render_running >= render_limit():
+                _render_cv.wait(1.0)
+            _render_running += 1
         try:
             run_render(rid)
         except Exception:
             traceback.print_exc()
+        finally:
+            with _render_cv:
+                _render_running -= 1
+                _render_cv.notify_all()
 
 
 def enqueue_render(clip: dict, override: dict | None = None, kit=None) -> str:
@@ -280,4 +403,5 @@ def start():
         db.update("renders", r["id"], status="queued")
         render_q.put(r["id"])
     threading.Thread(target=_project_loop, daemon=True, name="project-worker").start()
-    threading.Thread(target=_render_loop, daemon=True, name="render-worker").start()
+    for k in range(MAX_RENDER_THREADS):
+        threading.Thread(target=_render_loop, daemon=True, name=f"render-worker-{k}").start()

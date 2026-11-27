@@ -1,5 +1,5 @@
 "use client";
-import { use, useEffect, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Check, Download, RotateCcw, X, Film } from "lucide-react";
@@ -7,7 +7,9 @@ import { plural } from "@/lib/format";
 import { api, mediaUrl, watchProject } from "@/lib/api";
 import { Button, Empty, ErrorBox, inputCls, Progress, Spinner, Thumb, toast, useAsync } from "@/components/ui";
 import { ClipCard } from "@/components/ClipCard";
-import type { Project } from "@/lib/types";
+import { TaskButton } from "@/components/SetupBits";
+import { providerStatus } from "@/components/ProviderToggle";
+import type { Health, Project, ProviderId } from "@/lib/types";
 
 const STEPS = [["downloading", "Downloading"], ["transcribing", "Transcribing"], ["analyzing", "Finding best moments"]] as const;
 
@@ -15,19 +17,40 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
   const { id } = use(params);
   const [project, setProject] = useState<Project | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [gen, setGen] = useState(0);
 
   useEffect(() => {
     api.project(id).then(setProject, (e) => setErr(e.message));
     return watchProject(id, setProject);
-  }, [id]);
+  }, [id, gen]);
 
   if (err) return <div className="p-10"><ErrorBox message={err} /></div>;
   if (!project) return <div className="p-10"><div className="skeleton h-40 max-w-3xl rounded-xl" /></div>;
   if (project.status === "ready") return <Suggestions project={project} />;
-  return <Processing project={project} onChange={setProject} />;
+  return <Processing project={project} onChange={(p) => { setProject(p); setGen((g) => g + 1); }} />;
 }
 
+const PNAME: Record<ProviderId, string> = { claude: "Claude", ollama: "Local Ollama", basic: "Basic (no AI)" };
+
 function Processing({ project, onChange }: { project: Project; onChange: (p: Project) => void }) {
+  const [health, setHealth] = useState<Health | null>(null);
+  const [cur, setCur] = useState<ProviderId | null>(null);
+  const [ollamaModel, setOllamaModel] = useState("");
+  const [stalled, setStalled] = useState(false);
+  const last = useRef({ p: project.progress, step: project.step, at: 0 });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!last.current.at) last.current.at = Date.now();
+    if (project.progress !== last.current.p || project.step !== last.current.step) { last.current = { p: project.progress, step: project.step, at: Date.now() }; setStalled(false); }
+    const h = setInterval(() => setStalled(Date.now() - last.current.at > 20000), 2000);
+    return () => clearInterval(h);
+  }, [project.progress, project.step]);
+  useEffect(() => { if (project.status === "error") { api.health().then(setHealth).catch(() => {}); api.settings().then((st) => { setCur(st.ai_provider); setOllamaModel(st.ollama_model); }).catch(() => {}); } }, [project.status]);
+  const retry = async (prov?: ProviderId) => { setBusy(true); try { onChange(await api.retryProject(project.id, prov)); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } setBusy(false); };
+  const others = (["claude", "ollama", "basic"] as const).filter((p) => p !== cur && providerStatus(health, p).available);
+  const setupFix = project.status === "error" && (project.error_code === "model_missing" || project.error_code === "provider_not_ready" || /ollama pull/i.test(project.error || ""));
+  const providerFailed = project.error_code === "provider_failed";
+  const stepText = project.step && !/^(queued|downloading|transcribing|analyzing|error|ready)$/.test(project.step) ? project.step : null;
   const idx = STEPS.findIndex(([k]) => k === project.status);
   const failed = project.status === "error" || project.status === "cancelled";
   return (
@@ -51,13 +74,23 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
           </div>
           <div className="mt-4"><Progress value={project.progress} /></div>
           <p className="mt-1 text-xs text-muted tabular-nums">{Math.round(project.progress * 100)}%</p>
+          {stepText && !failed && <p className="mt-3 text-sm font-medium tabular-nums" data-testid="step-text">{stepText}</p>}
+          {stalled && !failed && <p className="mt-1 text-xs text-muted" data-testid="still-working">Still working… large videos can take a while.</p>}
         </div>
       </div>
-      {project.status === "error" && <div className="mt-4"><ErrorBox message={project.error || "Processing failed."} /></div>}
+      {project.status === "error" && <div className="mt-4 space-y-2"><ErrorBox message={project.error || "Processing failed."} />{setupFix && ollamaModel && <div className="rounded-lg border border-line bg-surface p-3" data-testid="inline-fix"><p className="mb-2 text-sm">Fix it here:</p><TaskButton kind="ollama_pull" model={ollamaModel} label={`Download ${ollamaModel}`} testId="err-pull" /></div>}
+        <p className="text-xs text-muted">Retrying reuses the downloaded video and transcript, so it is quick.</p></div>}
       {project.status === "cancelled" && <p className="mt-4 text-sm text-muted">This project was cancelled.</p>}
       <div className="mt-4 flex gap-2">
         {!failed && <Button onClick={() => api.cancelProject(project.id).then(onChange)}><X size={16} /> Cancel</Button>}
-        {failed && <Button variant="primary" onClick={() => api.retryProject(project.id).then(onChange)}><RotateCcw size={16} /> Retry</Button>}
+        {failed && (() => {
+          const basicFirst = providerFailed && others.includes("basic");
+          return (<>
+            {basicFirst && <Button variant="primary" disabled={busy} onClick={() => retry("basic")} data-testid="retry-basic"><RotateCcw size={16} /> Retry with Basic (no AI)</Button>}
+            <Button variant={basicFirst ? "outline" : "primary"} disabled={busy} onClick={() => retry()} data-testid="retry"><RotateCcw size={16} /> Retry</Button>
+            {others.filter((p) => !(basicFirst && p === "basic")).map((p) => <Button key={p} disabled={busy} onClick={() => retry(p)}>Retry with {PNAME[p]}</Button>)}
+          </>);
+        })()}
         <Link href="/"><Button variant="ghost">Back</Button></Link>
       </div>
     </div>

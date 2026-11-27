@@ -8,7 +8,7 @@ import numpy as np
 
 from . import seo as seomod
 
-LENGTHS = {"15-30": (15, 30), "30-60": (30, 60), "60-90": (60, 90), "auto": (8, 90)}
+LENGTHS = {"15-30": (15, 30), "30-60": (30, 60), "60-90": (60, 90), "auto": (20, 60)}
 
 
 class PickError(Exception):
@@ -82,75 +82,75 @@ def dedupe(cands, max_overlap=0.3):
     return out
 
 
-SCHEMA_ITEM = {
-    "type": "object",
-    "properties": {
-        "start": {"type": "number", "description": "clip start in seconds (a sentence start)"},
-        "end": {"type": "number", "description": "clip end in seconds (a sentence end)"},
-        "title": {"type": "string", "description": "max 60 chars"},
-        "hook": {"type": "string", "description": "max 80 chars, on-screen text for the first 3 seconds"},
-        "score": {"type": "number", "description": "virality 0-100"},
-        "reason": {"type": "string"},
-        "hashtags": {"type": "array", "items": {"type": "string"}},
-        "description": {"type": "string"},
-        "seo": seomod.SEO_SCHEMA,
-    },
-    "required": ["start", "end", "title", "hook", "score", "reason", "hashtags", "description", "seo"],
-}
-CLIPS_SCHEMA = {"type": "object", "properties": {"clips": {"type": "array", "items": SCHEMA_ITEM}},
-                "required": ["clips"]}
-
-
-def build_prompt(sents, n, min_len, max_len, trends=""):
-    lines = "\n".join(f"[{s['s']:.1f}-{s['e']:.1f}] {s['text']}" for s in sents)
-    return (f"You pick the {n} best moments from a video transcript to turn into standalone short-form vertical "
-            f"videos (TikTok/Reels/Shorts). Each clip must be {min_len:.0f}-{max_len:.0f} seconds long, start at the "
-            "beginning of a sentence and end at the end of a sentence (use the exact timestamps given), make sense "
-            "without the rest of the video, open with a strong hook, and not overlap other picks. Score each 0-100 "
-            "for virality (hook strength, emotion, surprise, clear payoff). title <= 60 chars; hook <= 80 chars; "
-            "3-6 hashtags without spaces; a one-sentence description. " + seomod.SEO_INSTRUCTIONS +
-            " Return them via the tool/JSON." + trends + f"\n\nTRANSCRIPT:\n{lines}")
-
-
-def claude_pick(prompt, model, api_key):
-    if not api_key:
-        raise PickError("No Anthropic API key. Add ANTHROPIC_API_KEY in Settings to use Claude.")
-    import anthropic
-    client = anthropic.Anthropic(api_key=api_key)
-    tool = {"name": "submit_clips", "description": "Submit the chosen clips.", "input_schema": CLIPS_SCHEMA}
-    try:
-        r = client.messages.create(model=model, max_tokens=8000, tools=[tool],
-                                   tool_choice={"type": "tool", "name": "submit_clips"},
-                                   messages=[{"role": "user", "content": prompt}])
-    except anthropic.AuthenticationError:
-        raise PickError("Anthropic rejected the API key. Check it in Settings.")
-    except anthropic.APIError as e:
-        raise PickError(f"Claude request failed: {e}")
-    for b in r.content:
-        if b.type == "tool_use":
-            return b.input.get("clips", [])
-    raise PickError("Claude returned no clips.")
-
-
-def ollama_pick(prompt, model, base_url):
-    import httpx
-    try:
-        r = httpx.post(f"{base_url}/api/chat", timeout=600, json={
-            "model": model, "stream": False, "format": CLIPS_SCHEMA,
-            "messages": [{"role": "user", "content": prompt}]})
-        r.raise_for_status()
-    except httpx.ConnectError:
-        raise PickError(f"Ollama is not running at {base_url}. Install/start Ollama or switch provider to Claude in Settings.")
-    except httpx.HTTPError as e:
-        raise PickError(f"Ollama request failed ({e}). Is the model '{model}' pulled? Try: ollama pull {model}")
-    try:
-        return json.loads(r.json()["message"]["content"]).get("clips", [])
-    except Exception:
-        raise PickError("Ollama returned invalid JSON.")
-
-
 HOOKY = re.compile(r"\b(never|secret|biggest|worst|best|why|how|mistake|truth|actually|crazy|insane|"
                    r"amazing|\d+)\b", re.I)
+
+
+MIN_WORDS_PER_CLIP = 40
+MIN_WINDOW_WORDS = 40  # a 12-minute window with fewer words than this skips the LLM pick
+
+
+def is_sparse(words, n, duration=0.0) -> bool:
+    """Too little speech for an LLM to find moments (gameplay, music, silence)."""
+    if len(words) < MIN_WORDS_PER_CLIP * max(1, n):
+        return True
+    return duration > 300 and len(words) / (duration / 60.0) < 25
+
+
+def scene_profile(video_path, duration):
+    """Per-second scene-change density (percentile ranks 0..1) via ffmpeg keyframe-only scene detection."""
+    import subprocess
+    from .. import paths
+    try:
+        r = subprocess.run([paths.FFMPEG, "-hide_banner", "-skip_frame", "nokey", "-i", str(video_path), "-an",
+                            "-vf", "scale=160:-2,select='gt(scene,0.2)',showinfo", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=600)
+    except Exception:
+        return None
+    times = [float(m) for m in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+    n = int(math.ceil(duration)) + 1
+    if not times or n < 2:
+        return None
+    cnt = np.zeros(n)
+    for t in times:
+        if t < n:
+            cnt[int(t)] += 1
+    k = np.convolve(cnt, np.ones(10) / 10, mode="same")  # ~10 s smoothing
+    order = k.argsort().argsort()
+    return order / max(1, n - 1)
+
+
+def sparse_pick(duration, sents, n, min_len, max_len, profile, scene):
+    """Time-grid windows scored by audio energy (60%) + scene-change density (40%); a little credit for speech."""
+    L = max(min_len, min(max_len, (min_len + max_len) / 2))
+    L = min(L, duration)
+    cands, t = [], 0.0
+    while t + min(L, duration) <= duration + 1e-6:
+        s, e = t, min(duration, t + L)
+        en = energy_score(profile, s, e)
+        sc = (0.6 * en + 0.4 * scene_score(scene, s, e)) if scene is not None else en
+        spoken = sum(1 for x in sents if x["s"] >= s and x["e"] <= e)
+        sc = min(100.0, sc + min(10, 2 * spoken))
+        # snap to sentence boundaries only when one is close
+        near_s = [x["s"] for x in sents if abs(x["s"] - s) <= 3]
+        near_e = [x["e"] for x in sents if abs(x["e"] - e) <= 3]
+        if near_s:
+            s = min(near_s, key=lambda v: abs(v - s))
+        if near_e:
+            e = min(near_e, key=lambda v: abs(v - e))
+        if e - s >= min(min_len, duration) * 0.8:
+            cands.append({"start": s, "end": e, "title": "", "hook": "", "score": round(sc, 1),
+                          "reason": "Little speech in this video, so this moment was chosen by audio energy and "
+                                    "scene changes.", "hashtags": [], "description": ""})
+        t += max(5.0, L / 4)
+    return cands
+
+
+def scene_score(scene, s, e):
+    if scene is None:
+        return 50.0
+    seg = scene[int(s):max(int(s) + 1, int(math.ceil(e)))]
+    return float(seg.mean() * 100) if len(seg) else 50.0
 
 
 def heuristic_pick(sents, n, min_len, max_len, profile):
@@ -175,124 +175,382 @@ def heuristic_pick(sents, n, min_len, max_len, profile):
     return cands
 
 
+# ------------------------------------------------------------------ LLM calls
+PICK_ITEM = {"type": "object", "properties": {
+    "start": {"type": "number"}, "end": {"type": "number"}, "score": {"type": "number"},
+    "reason": {"type": "string"}, "topic": {"type": "string"}},
+    "required": ["start", "end", "score", "reason", "topic"]}
+PICK_SCHEMA = {"type": "object", "properties": {"clips": {"type": "array", "items": PICK_ITEM}},
+               "required": ["clips"]}
+LLM_TIMEOUT = 180
+
+
+class LlmSoftError(Exception):
+    """Timeout / server hiccup / bad JSON: the caller falls back to the heuristic for this call."""
+
+
+def context_block(title="", meta=None) -> str:
+    meta = meta or {}
+    parts = []
+    if title:
+        parts.append(f"Video title: {title}")
+    if meta.get("channel"):
+        parts.append(f"Channel: {meta['channel']}")
+    if meta.get("categories"):
+        parts.append("Categories: " + ", ".join(map(str, meta["categories"][:4])))
+    if meta.get("tags"):
+        parts.append("Tags: " + ", ".join(map(str, meta["tags"][:15])))
+    if meta.get("description"):
+        parts.append("Description: " + str(meta["description"])[:500].replace("\n", " "))
+    return "\n".join(parts)
+
+
+def build_prompt(sents, n, min_len, max_len, trends="", ctx=""):
+    lines = "\n".join(f"[{s['s']:.1f}-{s['e']:.1f}] {s['text']}" for s in sents)
+    return (f"Pick up to {n} moments from this video transcript for standalone short vertical videos. "
+            f"EVERY clip must be between {min_len:.0f} and {max_len:.0f} seconds long (end minus start; never "
+            f"shorter than {min_len:.0f} s). Start at a sentence start and end at a sentence end, use the exact "
+            "timestamps, no overlaps, make sense without the rest of the video, strong hook. For each give start, "
+            "end, score 0-100 (virality), a one-sentence reason and a 2-4 word topic. Keep it short.\n\n"
+            f"{ctx}\n\nTRANSCRIPT:\n{lines}")
+
+
+def claude_json(prompt, model, api_key, schema, name="submit", max_tokens=1500, timeout=LLM_TIMEOUT):
+    if not api_key:
+        raise PickError("No Anthropic API key. Add ANTHROPIC_API_KEY in Settings to use Claude.")
+    import anthropic
+    client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
+    tool = {"name": name, "description": "Submit the result.", "input_schema": schema}
+    try:
+        r = client.messages.create(model=model, max_tokens=max_tokens, tools=[tool],
+                                   tool_choice={"type": "tool", "name": name},
+                                   messages=[{"role": "user", "content": prompt}])
+    except anthropic.AuthenticationError:
+        raise PickError("Anthropic rejected the API key. Check it in Settings.")
+    except (anthropic.APITimeoutError, anthropic.RateLimitError, anthropic.InternalServerError) as e:
+        raise LlmSoftError(str(e))
+    except anthropic.APIError as e:
+        raise PickError(f"Claude request failed: {e}")
+    for b in r.content:
+        if b.type == "tool_use":
+            return b.input
+    raise LlmSoftError("Claude returned no data.")
+
+
+def ollama_json(prompt, model, base_url, schema, num_predict=700, keep_alive="10m", timeout=LLM_TIMEOUT):
+    import httpx
+    try:
+        r = httpx.post(f"{base_url}/api/chat", timeout=timeout, json={
+            "model": model, "stream": False, "format": schema, "keep_alive": keep_alive,
+            "options": {"num_ctx": 8192, "temperature": 0.3, "num_predict": num_predict},
+            "messages": [{"role": "user", "content": prompt}]})
+        r.raise_for_status()
+    except httpx.ConnectError:
+        raise PickError(f"Ollama is not running at {base_url}. Start Ollama or switch provider in Settings.")
+    except httpx.TimeoutException as e:
+        raise LlmSoftError(f"Ollama timed out after {timeout}s")
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 404:
+            raise PickError(f"Ollama doesn't have the model '{model}'. Try: ollama pull {model}")
+        raise LlmSoftError(f"Ollama error {e.response.status_code}")
+    except httpx.HTTPError as e:
+        raise LlmSoftError(str(e))
+    try:
+        return json.loads(r.json()["message"]["content"])
+    except Exception:
+        raise LlmSoftError("Ollama returned invalid JSON.")
+
+
+def claude_pick(prompt, model, api_key):
+    return claude_json(prompt, model, api_key, PICK_SCHEMA, "submit_clips", 1500).get("clips", [])
+
+
+def ollama_pick(prompt, model, base_url, keep_alive="10m"):
+    return ollama_json(prompt, model, base_url, PICK_SCHEMA, 700, keep_alive).get("clips", [])
+
+
+def seo_prompt(title, hook, transcript_text, tone, language, ctx, trends, topic=""):
+    return (f"Write SEO metadata for a short-form video clip taken from a longer video.\n{ctx}\n"
+            f"Clip topic: {topic or title}\nClip transcript (may be sparse): {transcript_text[:2500] or '(little speech)'}\n"
+            f"Tone: {tone or 'neutral'}. Language: {language or 'same as the transcript'}.\n"
+            f"{seomod.SEO_INSTRUCTIONS} Titles must describe THIS moment from the clip transcript above; they must NOT repeat, contain or start with the video title. Hashtags and keywords must relate to the video title/tags above.{trends}")
+
+
+def llm_seo(provider, prompt, cfg, api_key, ollama_url):
+    if provider == "ollama":
+        return ollama_json(prompt, cfg["ollama_model"], ollama_url, seomod.SEO_SCHEMA, 1400,
+                           cfg.get("ollama_keep_alive", "10m"))
+    return claude_json(prompt, cfg["claude_model"], api_key, seomod.SEO_SCHEMA, "submit_seo", 3000)
+
+
+# ------------------------------------------------------------------ length handling
+def expand_range(s, e, sents, profile, min_len, max_len, duration):
+    """Grow [s,e] to at least min_len: sentence boundaries when speech is nearby, otherwise towards the louder
+    side (audio energy). Shrinks to max_len from the end."""
+    min_len = min(min_len, duration)
+    if e - s > max_len:
+        e = s + max_len
+    need = min_len - (e - s)
+    if need > 1e-6:
+        before = energy_score(profile, max(0, s - need), s) if profile is not None else 50.0
+        after = energy_score(profile, e, min(duration, e + need)) if profile is not None else 50.0
+        share_back = 0.5 if before + after <= 0 else max(0.25, min(0.75, after / (before + after)))
+        s2 = max(0.0, s - need * (1 - share_back))
+        e2 = min(duration, e + need * share_back)
+        # one side clamped by the video edge: give the remainder to the other side
+        short = min_len - (e2 - s2)
+        if short > 1e-6:
+            if s2 <= 0:
+                e2 = min(duration, e2 + short)
+            else:
+                s2 = max(0.0, s2 - short)
+        s, e = s2, e2
+        # snap to a nearby sentence boundary when that keeps the length legal
+        for cand in sorted((x["s"] for x in sents if abs(x["s"] - s) <= 2.5), key=lambda v: abs(v - s)):
+            if min_len <= e - cand <= max_len:
+                s = cand
+                break
+        for cand in sorted((x["e"] for x in sents if abs(x["e"] - e) <= 2.5), key=lambda v: abs(v - e)):
+            if min_len <= cand - s <= max_len:
+                e = cand
+                break
+    return max(0.0, s), min(duration, e)
+
+
+def merge_neighbours(cands, gap=5.0, max_len=60.0):
+    """Merge clips that touch or are closer than `gap` seconds when the union still fits max_len; otherwise
+    keep only the higher-scored one (so no two output clips touch)."""
+    out = []
+    for c in sorted(cands, key=lambda c: c["start"]):
+        if out and c["start"] - out[-1]["end"] < gap:
+            p = out[-1]
+            if max(c["end"], p["end"]) - min(c["start"], p["start"]) <= max_len:
+                p["start"], p["end"] = min(p["start"], c["start"]), max(p["end"], c["end"])
+                if c["score"] > p["score"]:
+                    p.update({k: c[k] for k in c if k not in ("start", "end")})
+            elif c["score"] > p["score"]:
+                out[-1] = c
+            continue
+        out.append(dict(c))
+    return out
+
+
+def finalize_candidates(raw, sents, profile, min_len, max_len, duration, provider, n, notes_by_idx=None):
+    cands = []
+    for c in raw:
+        try:
+            s, e = float(c["start"]), float(c["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        near = sents and any(abs(x["s"] - s) <= 3 for x in sents) and any(abs(x["e"] - e) <= 3 for x in sents)
+        if near and (e - s) >= 2:
+            s, e = snap_range(s, e, sents, min(min_len, duration), max_len)
+        s, e = expand_range(s, e, sents, profile, min_len, max_len, duration)
+        if e - s < 2:
+            continue
+        llm = max(0.0, min(100.0, float(c.get("score", 50) or 50)))
+        en = energy_score(profile, s, e)
+        score = 0.85 * llm + 0.15 * en if (provider != "basic" and c.get("source") == "llm") else llm
+        cands.append({"start": s, "end": e, "score": round(score, 1), "reason": str(c.get("reason", "")),
+                      "topic": str(c.get("topic", "")), "title": str(c.get("title", "")), "source": c.get("source", ""),
+                      "hook": str(c.get("hook", "")), "hashtags": [], "description": ""})
+    cands = merge_neighbours(dedupe(cands), 5.0, max_len)  # drop heavy overlaps first, then merge close neighbours
+    out = dedupe(cands)[:n]
+    # merging can leave a clip short again: enforce the minimum one last time
+    for c in out:
+        c["start"], c["end"] = expand_range(c["start"], c["end"], sents, profile, min_len, max_len, duration)
+    return sorted(out, key=lambda c: -c["score"])
+
+
+# ------------------------------------------------------------------ main entry
 def pick_clips(words, duration, audio_path, options, cfg, api_key="", ollama_url="", progress_cb=None,
-               video_title=""):
-    """options: clip_length, max_clips, ai_provider. Returns list of clip dicts sorted by score."""
+               video_title="", video_path=None, video_meta=None, seo_fetch=None):
+    """options: clip_length, max_clips, ai_provider. progress_cb(fraction, step_text).
+    Returns clips sorted by score, each with title/hook/seo."""
+    from concurrent.futures import ThreadPoolExecutor
+    cb = progress_cb or (lambda f, t=None: None)
+    meta = video_meta or {}
     sents = to_sentences(words)
-    if not sents:
+    n = int(options.get("max_clips", 5))
+    have_media = bool(audio_path or video_path)
+    low_speech = is_sparse(words, n, duration) and have_media
+    if not sents and not have_media:
         raise PickError("No speech was detected in this video, so no clips could be picked.")
     min_len, max_len = LENGTHS.get(options.get("clip_length", "auto"), LENGTHS["auto"])
     max_len = min(max_len, duration)
-    min_len = min(min_len, max(3.0, (sents[-1]["e"] - sents[0]["s"]) * 0.9), max_len)
-    n = int(options.get("max_clips", 5))
+    min_len = min(min_len, max_len)
     provider = options.get("ai_provider") or cfg.get("ai_provider", "claude")
     if provider == "heuristic":
         provider = "basic"
     profile = energy_profile(audio_path) if audio_path else None
+    cb(0.0, "Scanning…")
+    llm = provider in ("claude", "ollama")
+    notes = []
 
-    # windows of ~12 minutes with 1 minute overlap
-    windows, i = [], 0
-    while i < len(sents):
-        j, t0 = i, sents[i]["s"]
-        while j < len(sents) and sents[j]["s"] - t0 < 720:
-            j += 1
-        windows.append(sents[i:j])
-        if j >= len(sents):
+    # --- pick pass: ~12 minute time windows (1 minute overlap); only windows with almost no words skip the LLM
+    wins, t0 = [], 0.0
+    while t0 < max(duration, 1.0):
+        wins.append((t0, min(duration, t0 + 720.0)))
+        if t0 + 720.0 >= duration:
             break
-        k = j
-        while k > i + 1 and sents[j - 1]["e"] - sents[k - 1]["s"] < 60:
-            k -= 1
-        i = max(k, i + 1)
-    raw = []
-    sugg, sources = ([], [])
-    if provider != "basic":
-        sugg, sources = seomod.trend_context(video_title)
+        t0 += 660.0
+
+    def win_sents(w):
+        return [x for x in sents if x["s"] >= w[0] - 0.01 and x["e"] <= w[1] + 0.01]
+
+    sparse_win = [have_media and sum(len(x["text"].split()) for x in win_sents(w)) < MIN_WINDOW_WORDS for w in wins]
+    energy_all = []
+    if have_media and (low_speech or any(sparse_win) or not sents):
+        scene = scene_profile(video_path, duration) if video_path else None
+        energy_all = sparse_pick(duration, sents, n, min_len, max_len, profile, scene)
+        for c in energy_all:
+            c["source"] = "energy"
+    raw, sugg, sources = [], [], []
+    ctx = context_block(video_title, meta)
+    if llm and not all(sparse_win):
+        sugg, sources = seomod.trend_context(seomod.anchor_phrase(video_title, meta) or video_title, video_title,
+                                             fetch=seo_fetch)
     trends = seomod.trend_prompt(sugg)
-    for wi, win in enumerate(windows):
-        if provider == "basic":
-            got = heuristic_pick(win, n, min_len, max_len, profile)
+    for wi, (w, sp) in enumerate(zip(wins, sparse_win)):
+        label = f"Scanning part {wi + 1} of {len(wins)}…"
+        cb(0.5 * wi / len(wins), label)
+        ws = win_sents(w)
+        if sp:
+            got = [c for c in energy_all if c["start"] >= w[0] - 1 and c["end"] <= w[1] + 1]
+        elif not llm:
+            got = [dict(c, source="heuristic") for c in heuristic_pick(ws, n, min_len, max_len, profile)]
         else:
-            prompt = build_prompt(win, n, min_len, max_len, trends)
-            if provider == "ollama":
-                got = ollama_pick(prompt, cfg["ollama_model"], ollama_url)
-            elif provider == "claude":
-                got = claude_pick(prompt, cfg["claude_model"], api_key)
-            else:
-                raise PickError(f"Unknown AI provider '{provider}'.")
+            prompt = build_prompt(ws, n, min_len, max_len, trends, ctx)
+            try:
+                if provider == "ollama":
+                    got = ollama_pick(prompt, cfg["ollama_model"], ollama_url, cfg.get("ollama_keep_alive", "10m"))
+                else:
+                    got = claude_pick(prompt, cfg["claude_model"], api_key)
+                got = [dict(c, source="llm") for c in got]
+            except LlmSoftError as e:
+                notes.append(f"part {wi + 1}: {e}")
+                cb(0.5 * (wi + 1) / len(wins), f"{label} ({provider} failed, used Basic for this part)")
+                got = [dict(c, source="heuristic", reason=c["reason"] + " (Basic fallback: AI call failed.)")
+                       for c in heuristic_pick(ws, n, min_len, max_len, profile)]
         raw += got
-        if progress_cb:
-            progress_cb((wi + 1) / len(windows))
-    cands = []
+    if low_speech or not sents:  # low-speech video: energy/scene candidates compete with the dialogue picks
+        raw += [c for c in energy_all if c not in raw]
+    # agreement boost: a speech pick that sits on a loud / busy stretch ranks higher
     for c in raw:
-        try:
-            s, e = snap_range(float(c["start"]), float(c["end"]), sents, min_len, max_len)
-        except (KeyError, TypeError, ValueError):
-            continue
-        if e - s < 2:
-            continue
-        llm = max(0.0, min(100.0, float(c.get("score", 50))))
-        en = energy_score(profile, s, e)
-        score = llm if provider == "basic" else 0.85 * llm + 0.15 * en
-        tags = [("#" + t.lstrip("#").replace(" ", "")) for t in (c.get("hashtags") or [])][:6]
-        title = str(c.get("title", ""))[:60]
-        hook = str(c.get("hook", ""))[:80]
-        if provider == "basic":
-            sv = None
-        else:
-            sv = seomod.normalize_seo(c.get("seo"), title, hook, trend_sources=sources,
-                                      kw_hint=[t.lstrip("#") for t in tags])
-        cands.append({"seo": sv, "start": s, "end": e, "title": title,
-                      "hook": hook, "score": round(score, 1),
-                      "reason": str(c.get("reason", "")), "hashtags": tags,
-                      "description": str(c.get("description", ""))})
-    final = dedupe(cands)[:n]
-    if provider == "basic":
-        avoid = set()
-        for rank, c in enumerate(final):
-            text = " ".join(x["text"] for x in sents if x["s"] >= c["start"] - 0.01 and x["e"] <= c["end"] + 0.01)
-            sv = seomod.basic_seo(c["title"], c["hook"], text, project_title=video_title, rank=rank, avoid=avoid)
-            avoid.add(sv.pop("_topic").lower())
+        if c.get("source") in ("llm", "heuristic"):
+            for e in energy_all:
+                if e["score"] >= 55 and overlap_frac((c["start"], c["end"]), (e["start"], e["end"])) > 0.3:
+                    c["score"] = min(100, float(c.get("score", 50) or 50) + 8)
+                    break
+    final = finalize_candidates(raw, sents, profile, min_len, max_len, duration, provider, n)
+    if not final:
+        raise PickError("No usable clips were found in this video.")
+
+    # --- SEO pass: only for the kept clips, always from the clip's own transcript
+    anchors = seomod.context_tags(video_title, meta)
+    generic = seomod.generic_tags(meta)
+    sugg2, src2 = ([], [])
+    if llm:
+        sugg2, src2 = (sugg, sources) if sugg else seomod.trend_context(
+            seomod.anchor_phrase(video_title, meta) or video_title, fetch=seo_fetch)
+    trend_txt = seomod.trend_prompt(sugg2)
+    done = [0]
+    avoid = set()
+
+    def clip_text(c):
+        return " ".join(x["text"] for x in sents if x["s"] >= c["start"] - 0.01 and x["e"] <= c["end"] + 0.01)
+
+    def ts(c):
+        return f"{int(c['start'] // 60)}:{int(c['start'] % 60):02d}"
+
+    def basic_for(rank, c):
+        sv = seomod.basic_seo(c["topic"] or "", c["hook"], clip_text(c), project_title=video_title, rank=rank,
+                              avoid=set(avoid), meta=meta, fetch=seo_fetch, ts=ts(c))
+        sv.pop("_topic", None)
+        return sv
+
+    def seo_one(rank, c):
+        text = clip_text(c)
+        speech = text.strip() or (f"(no speech) Gameplay moment at {ts(c)}, high action / loud audio. "
+                                  f"This is clip number {rank + 1} of {len(final)}; describe what is likely "
+                                  "happening in a different way from the other clips.")
+        if llm:
+            try:
+                def ask(extra=""):
+                    return llm_seo(provider, seo_prompt(video_title, c["hook"], speech, "neutral", None, ctx,
+                                                        trend_txt, c["topic"]) + extra, cfg, api_key, ollama_url)
+
+                def norm(r):
+                    return seomod.normalize_seo(r, c["topic"] or f"Moment at {ts(c)}", c["hook"],
+                                                trend_sources=src2, anchors=anchors, generic=generic, selected=1)
+                sv = norm(ask())
+                if seomod.bad_titles(sv, video_title):
+                    sv = norm(ask("\nYour previous titles repeated the video title. Write 5 NEW titles about this "
+                                  "specific moment; none may start with or contain the video title."))
+                bad = seomod.bad_titles(sv, video_title)
+                if bad:  # replace what is still bad with the basic template titles for this clip
+                    bv = basic_for(rank, c)
+                    for k in bad:
+                        sv["titles"][k] = bv["titles"][k]
+                return sv, None
+            except LlmSoftError as e:
+                notes.append(f"seo {rank + 1}: {e}")
+                return basic_for(rank, c), f"clip {rank + 1}: {provider} failed, used Basic SEO"
+        return basic_for(rank, c), None
+
+    total = len(final)
+    if provider == "claude":
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            futs = [ex.submit(seo_one, r, c) for r, c in enumerate(final)]
+            for r, f in enumerate(futs):
+                sv, note = f.result()
+                final[r]["seo"] = sv
+                done[0] += 1
+                cb(0.5 + 0.5 * done[0] / total, f"Writing titles & SEO {done[0]} of {total}…")
+    else:
+        for r, c in enumerate(final):
+            cb(0.5 + 0.5 * r / total, f"Writing titles & SEO {r + 1} of {total}…")
+            sv, note = seo_one(r, c)
             c["seo"] = sv
-            c["title"] = seomod.strip_tags(sv["titles"][sv["selected_title"]]["text"])[:80]
-            c["hook"] = seomod.strip_tags(sv["titles"][1]["text"])[:80]
+            avoid.add((c.get("topic") or "").lower())
+    used_titles = set()
+    for r, c in enumerate(final):
+        sv = c["seo"]
+        sv["selected_title"] = 1  # default: the hook style
+        order = [1, 0, 2, 3, 4]
+        for k in order:
+            if seomod.strip_tags(sv["titles"][k]["text"]).lower() not in used_titles:
+                sv["selected_title"] = k  # no two clips of a project share a title
+                break
+        used_titles.add(seomod.strip_tags(sv["titles"][sv["selected_title"]]["text"]).lower())
+        c["title"] = seomod.strip_tags(sv["titles"][sv["selected_title"]]["text"])[:80]
+        c["hook"] = seomod.strip_tags(sv["titles"][0]["text"])[:80]
+        c["hashtags"] = sv["hashtags"][:6]
+        c["description"] = sv["description"].split("\n\n")[0][:300]
+        if not c["reason"] or c.get("source") == "energy":
+            c["reason"] = ("Chosen by audio energy and scene changes; " + (c["reason"] or "")).strip(" ;") \
+                if c.get("source") == "energy" else "Picked by audio energy and speech boundaries (Basic mode)."
+    if notes:
+        cb(1.0, "Done (some AI calls fell back to Basic)")
     return final
 
 
-def regenerate_seo(clip_title, hook, transcript_text, tone, language, provider, cfg, api_key, ollama_url, trend_fetch=None,
-                    project_title=""):
+def regenerate_seo(clip_title, hook, transcript_text, tone, language, provider, cfg, api_key, ollama_url,
+                   trend_fetch=None, project_title="", video_meta=None):
     """Regenerate only the seo object for one clip. Raises PickError on provider problems."""
+    meta = video_meta or {}
+    anchors = seomod.context_tags(project_title, meta)
+    generic = seomod.generic_tags(meta)
     if provider in ("basic", "heuristic"):
-        out = seomod.basic_seo(clip_title, hook, transcript_text, trend_fetch, project_title=project_title)
+        out = seomod.basic_seo(clip_title, hook, transcript_text, trend_fetch, project_title=project_title, meta=meta)
         out.pop("_topic", None)
         return out
-    sugg, sources = seomod.trend_context(clip_title, hook, fetch=trend_fetch)
-    prompt = (f"Write SEO metadata for a short-form video clip.\nTitle: {clip_title}\nHook: {hook}\n"
-              f"Tone: {tone or 'neutral'}. Language: {language or 'same as the transcript'}.\n"
-              f"{seomod.SEO_INSTRUCTIONS}{seomod.trend_prompt(sugg)}\n\nCLIP TRANSCRIPT:\n{transcript_text[:6000]}")
-    if provider == "ollama":
-        import httpx
-        try:
-            r = httpx.post(f"{ollama_url}/api/chat", timeout=600, json={
-                "model": cfg["ollama_model"], "stream": False, "format": seomod.SEO_SCHEMA,
-                "messages": [{"role": "user", "content": prompt}]})
-            r.raise_for_status()
-            raw = json.loads(r.json()["message"]["content"])
-        except httpx.ConnectError:
-            raise PickError(f"Ollama is not running at {ollama_url}. Install/start Ollama or switch to Claude.")
-        except Exception as e:
-            raise PickError(f"Ollama SEO request failed: {e}")
-    else:
-        if not api_key:
-            raise PickError("No Anthropic API key. Add ANTHROPIC_API_KEY in Settings to use Claude.")
-        import anthropic
-        try:
-            r = anthropic.Anthropic(api_key=api_key).messages.create(
-                model=cfg["claude_model"], max_tokens=4000,
-                tools=[{"name": "submit_seo", "description": "Submit SEO metadata.", "input_schema": seomod.SEO_SCHEMA}],
-                tool_choice={"type": "tool", "name": "submit_seo"}, messages=[{"role": "user", "content": prompt}])
-        except anthropic.APIError as e:
-            raise PickError(f"Claude request failed: {e}")
-        raw = next((b.input for b in r.content if b.type == "tool_use"), None)
-        if raw is None:
-            raise PickError("Claude returned no SEO data.")
-    return seomod.normalize_seo(raw, clip_title, hook, trend_sources=sources)
+    seeds = [seomod.anchor_phrase(project_title, meta) or project_title, clip_title, hook]
+    sugg, sources = seomod.trend_context(*seeds, fetch=trend_fetch)
+    prompt = seo_prompt(project_title or clip_title, hook, transcript_text, tone, language,
+                        context_block(project_title, meta), seomod.trend_prompt(sugg), clip_title)
+    try:
+        raw = llm_seo(provider, prompt, cfg, api_key, ollama_url)
+    except LlmSoftError as e:
+        raise PickError(f"{provider} SEO request failed: {e}")
+    return seomod.normalize_seo(raw, clip_title, hook, trend_sources=sources, anchors=anchors, generic=generic)

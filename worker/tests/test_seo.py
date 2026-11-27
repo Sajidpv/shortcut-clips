@@ -39,7 +39,7 @@ def test_garbage_input():
     out = seo.normalize_seo(None, "", "")
     assert seo.validate_seo(out) == []
     out = seo.normalize_seo({"titles": "x", "hashtags": 5, "keywords": None}, "T", "H", selected=9)
-    assert out["selected_title"] == 0 and seo.validate_seo(out) == []
+    assert out["selected_title"] == 1 and seo.validate_seo(out) == []
 
 
 def test_validate_detects_problems():

@@ -1,8 +1,9 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { Button, Chip, ErrorBox, Field, inputCls, PageHeader, Spinner, toast, useAsync } from "@/components/ui";
+import { TaskButton, useSetupLoaded } from "@/components/SetupBits";
 import { ProviderToggle } from "@/components/ProviderToggle";
 import type { Settings } from "@/lib/types";
 
@@ -13,6 +14,11 @@ export default function SettingsPage() {
   const health = useAsync(() => api.health());
   const tpls = useAsync(() => api.templates());
   const kits = useAsync(() => api.brandKits());
+  const whisper = useAsync(() => api.whisperModels());
+  const setupTasks = useSetupLoaded().tasks;
+  const wDone = setupTasks.filter((t) => t.kind === "whisper_download" && t.status === "done").length;
+  const [testing, setTesting] = useState(false);
+  useEffect(() => { if (wDone) whisper.reload(); }, [wDone]); // eslint-disable-line react-hooks/exhaustive-deps
   const [edit, setEdit] = useState<Partial<Settings>>({});
   const form: Settings | null = s.data ? { ...s.data, ...edit } : null;
   const [key, setKey] = useState("");
@@ -43,14 +49,27 @@ export default function SettingsPage() {
         {form && (
           <form onSubmit={(e) => { e.preventDefault(); save(); }} className="space-y-5 rounded-2xl border border-line bg-surface p-5">
             <Field label="AI provider">
-              <ProviderToggle value={form.ai_provider} onChange={(p) => set({ ai_provider: p })} health={health.data} />
+              <ProviderToggle value={form.ai_provider} onChange={(p) => set({ ai_provider: p })} health={health.data} ollamaModel={form.ollama_model} />
             </Field>
             <Field label="Claude model"><input className={inputCls} value={form.claude_model} onChange={(e) => set({ claude_model: e.target.value })} /></Field>
-            <Field label="Ollama model"><input className={inputCls} value={form.ollama_model} onChange={(e) => set({ ollama_model: e.target.value })} /></Field>
-            <Field label="Anthropic API key" hint="Stored in the local .env file. It is never shown again.">
-              <div className="flex items-center gap-2"><input type="password" autoComplete="off" className={inputCls} value={key} onChange={(e) => setKey(e.target.value)} placeholder={form.anthropic_key_set ? "Enter a new key to replace" : "sk-ant-..."} aria-label="Anthropic API key" />{form.anthropic_key_set ? <Chip tone="ok">set</Chip> : <Chip tone="warn">not set</Chip>}</div>
+            <Field label="Ollama model" hint={health.data?.ollama_up === false ? "Ollama is not running." : health.data && health.data.ollama_model_ready === false ? "This model is not downloaded yet." : undefined}>
+              <div className="space-y-2">
+                {(health.data?.ollama_models?.length ?? 0) > 0 && (
+                  <select aria-label="Installed Ollama models" className={inputCls} value={health.data!.ollama_models!.includes(form.ollama_model) ? form.ollama_model : "__custom"} onChange={(e) => e.target.value !== "__custom" && set({ ollama_model: e.target.value })}>
+                    {health.data!.ollama_models!.map((m) => <option key={m} value={m}>{m}</option>)}<option value="__custom">Custom...</option>
+                  </select>
+                )}
+                {(!health.data?.ollama_models?.length || !health.data.ollama_models.includes(form.ollama_model)) && <input className={inputCls} aria-label="Ollama model name" placeholder="e.g. qwen2.5:7b" value={form.ollama_model} onChange={(e) => set({ ollama_model: e.target.value })} />}
+              </div>
             </Field>
-            <Field label="Whisper model"><select className={inputCls} value={form.whisper_model} onChange={(e) => set({ whisper_model: e.target.value })}>{WHISPER.map((w) => <option key={w}>{w}</option>)}</select></Field>
+            <Field label="Anthropic API key" hint="Stored in the local .env file. It is never shown again.">
+              <div className="flex items-center gap-2"><input type="password" autoComplete="off" className={inputCls} value={key} onChange={(e) => setKey(e.target.value)} placeholder={form.anthropic_key_set ? "Enter a new key to replace" : "sk-ant-..."} aria-label="Anthropic API key" />{form.anthropic_key_set ? <Chip tone="ok">set</Chip> : <Chip tone="warn">not set</Chip>}
+                <Button type="button" size="sm" variant={key ? "primary" : "outline"} disabled={testing || !key} onClick={async () => { setTesting(true); try { const r = await api.claudeTest(key || undefined); if (r.ok) { toast("Claude key works and is saved"); setKey(""); s.reload(); health.reload(); } else toast(r.error || "Key rejected", { kind: "error" }); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } setTesting(false); }}>{testing ? <Spinner className="!h-3.5 !w-3.5" /> : null} Test &amp; save</Button></div>
+            </Field>
+            <Field label="Whisper model">
+              <select className={inputCls} value={form.whisper_model} onChange={(e) => set({ whisper_model: e.target.value })}>{WHISPER.map((w) => { const wm = whisper.data?.find((x) => x.name === w); return <option key={w} value={w}>{w}{wm ? (wm.downloaded ? " ✓ downloaded" : " (not downloaded)") : ""}</option>; })}</select>
+              {(() => { const wm = whisper.data?.find((x) => x.name === form.whisper_model); return wm && !wm.downloaded ? <div className="mt-2"><TaskButton kind="whisper_download" model={wm.name} engine={wm.engine} label={`Download ${wm.name} (${wm.size_mb} MB)`} testId="whisper-dl" /></div> : null; })()}
+            </Field>
             <Field label="Default caption template"><select className={inputCls} value={form.default_template} onChange={(e) => set({ default_template: e.target.value })}>{(tpls.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}{!tpls.data?.some((t) => t.id === form.default_template) && <option value={form.default_template}>{form.default_template}</option>}</select></Field>
             <Field label="Default brand kit"><select className={inputCls} value={form.default_brand_kit_id || ""} onChange={(e) => set({ default_brand_kit_id: e.target.value || null })}><option value="">None</option>{(kits.data || []).map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}</select></Field>
             <Button type="submit" variant="primary" disabled={saving}>{saving && <Spinner />} Save settings</Button>

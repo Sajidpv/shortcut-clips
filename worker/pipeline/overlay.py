@@ -439,34 +439,63 @@ def timeline(els, dur, min_step=0.03):
     return states
 
 
-def render_track(els, dur, W, H, workdir: Path):
-    """Write PNG states + ffconcat. Returns concat path (None if nothing to draw)."""
+_G = {}
+
+
+def _init_worker(els, W, H):
+    _G.update(els=els, W=W, H=H)
+
+
+def _draw_state(args):
+    """Render one state to PNG (runs in a worker process)."""
+    key, f = args
+    img = Image.new("RGBA", (_G["W"], _G["H"]), (0, 0, 0, 0))
+    for el, p in zip(_G["els"], key):
+        if p is not None:
+            el.draw(img, p)
+    img.save(f, compress_level=1)
+    return f
+
+
+def render_track(els, dur, W, H, workdir: Path, parallel: bool = True):
+    """Write PNG states + ffconcat. Identical states share one PNG, equal neighbours are merged, states are
+    drawn in a process pool. Returns concat path (None if nothing to draw)."""
     if not els:
         return None
     workdir.mkdir(parents=True, exist_ok=True)
     states = timeline(els, dur)
-    cache, lines = {}, ["ffconcat version 1.0"]
-    blank = None
-    last = None
+    blank = workdir / "blank.png"
+    entries = []  # [file, duration]
+    todo = {}
     for a, b, key, mid in states:
         if all(k is None for k in key):
-            if blank is None:
-                blank = workdir / "blank.png"
-                Image.new("RGBA", (W, H), (0, 0, 0, 0)).save(blank, compress_level=1)
             f = blank
         else:
             hk = hashlib.md5(repr(key).encode()).hexdigest()[:12]
             f = workdir / f"s_{hk}.png"
-            if hk not in cache:
-                img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-                for el, p in zip(els, key):
-                    if p is not None:
-                        el.draw(img, p)
-                img.save(f, compress_level=1)
-                cache[hk] = f
-        lines.append(f"file '{f}'\nduration {b - a:.3f}")
-        last = f
-    lines.append(f"file '{last}'")
+            if f not in todo:
+                todo[f] = key
+        if entries and entries[-1][0] == f:
+            entries[-1][1] += b - a
+        else:
+            entries.append([f, b - a])
+    if any(e[0] == blank for e in entries):
+        Image.new("RGBA", (W, H), (0, 0, 0, 0)).save(blank, compress_level=1)
+    jobs = [(k, f) for f, k in todo.items()]
+    import os
+    workers = min(6, max(1, (os.cpu_count() or 2) - 2))
+    if parallel and len(jobs) >= 24 and workers > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=workers, initializer=_init_worker, initargs=(els, W, H)) as ex:
+            list(ex.map(_draw_state, jobs, chunksize=max(1, len(jobs) // (workers * 4))))
+    else:
+        _init_worker(els, W, H)
+        for j in jobs:
+            _draw_state(j)
+    lines = ["ffconcat version 1.0"]
+    for f, d in entries:
+        lines.append(f"file '{f}'\nduration {d:.3f}")
+    lines.append(f"file '{entries[-1][0]}'")
     out = workdir / "overlay.ffconcat"
     out.write_text("\n".join(lines) + "\n")
     return out

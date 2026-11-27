@@ -139,3 +139,55 @@ Web:
 - Detector: OpenCV YuNet (`worker/models/face_detection_yunet_2023mar.onnx`), sampled every 0.25 s in a subprocess (`python -m worker.pipeline.facetrack`). Fallback when the model is missing: Haar frontal + profile (+ mirrored); note OpenCV 5.x (current venv) has no cascade classifier, so the fallback then returns no faces (centre crop). Tiny detections (audience) are ignored (< 20 % of the largest face, min 2.5 % of frame width).
 - Tracks are associated by IoU/centre distance (1-3 people). The active speaker is the largest stable face biased by lower-face motion energy, with >= 1.5 s hysteresis; speaker changes are hard cuts, gaps up to 2 s hold the last position. `split`: top and bottom are the two most present tracks, each with its own crop; with one track the top is the face and the bottom the wide shot (fit over blur); with none, static left/right crops.
 - `GET /clips/:id/croppath` -> `{fps_sample, source_w, source_h, mode, tracks, detector, path: [{t,x,y,w,h}], split?: {top: [...], bottom: [...], bottom_fit: bool}}`. Source pixels, `t` relative to clip start; `x,y,w,h` is the crop rectangle in the source frame (hard cuts show as large jumps between consecutive samples; linearly interpolate between samples otherwise). `fit_blur` and `center` return a static rectangle. Computed lazily (runs face detection, a few seconds the first time) and cached in `data/projects/<id>/crop_<clip>.json` (invalidated by layout mode/zoom/aspect/start/end changes); face samples cached in `faces_<clip>_<start>_<end>.json` and reused by renders.
+
+## Setup & dependency management (user request: "if not downloaded, add download option in UI, handle all")
+Every dependency the app needs can be checked and fixed from the UI. No terminal required.
+
+### Worker: `GET /setup` → readiness checklist
+```json
+{"items": [
+  {"id":"ffmpeg","label":"Video engine (ffmpeg)","status":"ok|missing|error","detail":"8.1.1","actions":[]},
+  {"id":"ytdlp","label":"YouTube downloader","status":"ok|outdated","detail":"2026.11.10","actions":["update"]},
+  {"id":"whisper","label":"Speech-to-text model","status":"ok|missing|downloading","detail":"small (mlx)","actions":["download"],"progress":0.4},
+  {"id":"face_model","label":"Face detection model","status":"ok|missing","actions":["download"]},
+  {"id":"claude","label":"Claude API","status":"ok|missing|invalid","detail":"key set","actions":["set_key","test"]},
+  {"id":"ollama","label":"Ollama (local AI)","status":"ok|not_installed|not_running|model_missing|downloading","detail":"qwen2.5:7b","actions":["install_help","start","pull"],"progress":0.0},
+  {"id":"music","label":"Bundled music","status":"ok|missing","actions":["generate"]}
+], "ready_providers": ["basic","ollama"], "can_start": true}
+```
+`can_start` is true when ffmpeg is ok and at least one provider is ready. The Whisper model can download on first use, and its status says so.
+
+### Worker: actions (all long-running ones are background tasks with progress)
+| method | path | body | notes |
+|---|---|---|---|
+| POST | `/setup/tasks` | `{kind:"ollama_pull", model}` / `{kind:"whisper_download", model, engine}` / `{kind:"ytdlp_update"}` / `{kind:"face_model_download"}` / `{kind:"music_generate"}` | → task `{id, kind, target, status: running\|done\|error\|cancelled, progress 0..1, detail ("1.2 GB of 4.7 GB · 18 MB/s · 3:10 left"), error}`; one task per kind+target at a time (repeat POST returns the running one) |
+| GET | `/setup/tasks` / `/setup/tasks/:id` | | list / one |
+| GET | `/setup/tasks/:id/events` | | SSE progress |
+| POST | `/setup/tasks/:id/cancel` | | |
+| POST | `/setup/ollama/start` | | if installed and not running: `open -a Ollama` if the app exists, else spawn `ollama serve` detached; wait up to 10 s for it to come up |
+| GET | `/setup/ollama/models` | | `{installed:[{name,size_bytes,modified}], recommended:[{name:"qwen2.5:3b",size_gb:1.9,ram_gb:8,note:"fast, lighter quality"},{name:"qwen2.5:7b",size_gb:4.7,ram_gb:16,note:"recommended"},{name:"llama3.1:8b",size_gb:4.9,ram_gb:16},{name:"qwen2.5:14b",size_gb:9.0,ram_gb:32,note:"best quality, slower"}], system_ram_gb}` |
+| DELETE | `/setup/ollama/models/:name` | | remove a model (Ollama `/api/delete`) |
+| GET | `/setup/whisper/models` | | `[{name, engine, size_mb, downloaded}]` |
+| POST | `/setup/claude/test` | `{api_key?}` | does a tiny real request; returns `{ok, model, error}`; when the key is valid it saves the key into .env |
+
+- Ollama pulls use Ollama's streaming `/api/pull` (`completed`/`total` per layer → overall progress).
+- Whisper downloads use huggingface_hub `snapshot_download` with a tqdm progress hook.
+- The yt-dlp update runs `.venv/bin/pip install -U yt-dlp` and reports the new version.
+- Ollama not installed: there is **no auto-install**. `install_help` returns `{brew: "brew install ollama", url: "https://ollama.com/download"}`. The UI shows both, plus a "Check again" button.
+- `POST /projects` returns 400 with `error_code` (`provider_not_ready`, `model_missing`, …) and a `fix` hint pointing at the setup item id.
+
+### Web
+- **Setup page `/setup`** (sidebar item with a red dot when anything blocking is missing): the checklist with status icons. Every item has its actions as buttons (Download / Update / Start / Test key). Downloads show live progress bars with size, speed and ETA, and a Cancel button.
+- **Ollama card:** the recommended models list with size, RAM need (greyed out with a warning if the system RAM is lower) and Download buttons; installed models with Use / Delete buttons; and the current model highlighted.
+- **Home:** if `can_start` is false, a banner says "Finish setup to start" and links to /setup. If the selected provider isn't ready, it shows an inline fix ("Download qwen2.5:7b (4.7 GB)" button, which starts the pull right there with a progress bar), or a suggestion to switch to Basic.
+- **Processing error:** if `error_code` points at a setup item, show its fix button inline, plus "Retry with …".
+- **Settings:** the Whisper model select shows a downloaded ✓ or a Download button. The Claude key field has "Test & save".
+- **First run:** if any blocking item is missing, open /setup automatically once.
+
+### Worker deviations: performance, Ollama preflight, setup (worker side)
+- **Settings** (`GET/PUT /settings`): new `whisper_engine` ("auto"|"mlx"|"faster"), `encoder` ("auto"|"videotoolbox"|"x264"), `render_concurrency` (1-8, default `max(1, min(3, cpu//4))`, applied live). `whisper_model` accepts `tiny base small medium large-v3 turbo ...`; the same name maps to both engines (mlx repos `mlx-community/whisper-*-mlx`). `GET /health` adds `whisper_engines_available` (`["mlx","faster"]`), `encoders_available` (`["x264","videotoolbox"]`), `ollama_models`, `ollama_model_ready`; `providers_available` only lists `ollama` when the server is up AND the configured model is installed (exact, `:latest` or name-prefix match). mlx falls back to faster-whisper automatically; VideoToolbox falls back to libx264 if the encode errors.
+- **Errors**: `POST /projects` and `POST /projects/:id/retry` 400s carry `error_code` (`provider_not_ready`, `model_missing`) and `fix: {item, action, model?, installed?}`. Projects expose `error_code`; `"provider_failed"` when the picker/LLM step fails (offer "Retry with Basic").
+- `POST /projects/:id/retry` accepts optional `{ai_provider: "claude"|"ollama"|"basic"}`; it reuses source.mp4, audio.wav and transcript.json.
+- **Progress**: `step` text during download is e.g. `Downloading video: 412 MB of 936 MB · 7.8 MB/s · 1:10 left`, `Downloading audio: ...`, `Transcribing (small, mlx) · video 41 MB of 67 MB ...`, `Merging audio and video…`. Audio downloads first and transcription starts while the video is still downloading. DB writes are throttled to ~2/s.
+- **Sparse speech** (fewer than 40 words per requested clip, e.g. gameplay): no LLM call; clips are picked by audio energy (60 %) + scene-change density (40 %) over a time grid, SEO from the basic templates, `reason` says why.
+- **Setup**: `GET /setup`, `POST/GET /setup/tasks[/:id[/events|/cancel]]`, `POST /setup/ollama/start`, `GET /setup/ollama/models`, `DELETE /setup/ollama/models/:name`, `GET /setup/whisper/models`, `POST /setup/claude/test` as specified above. Checklist items may also carry `install_help` (`{brew, url}`), `progress`, `task_id`, `task_detail`. Task `detail` strings: `1.2 GB of 4.7 GB · 18 MB/s · 3:10 left`. A valid key tested with `api_key` is saved to `.env`. Ollama is never auto-installed.

@@ -28,13 +28,25 @@ def main():
         if a.clips_given:
             o["max_clips"] = a.clips
         db.update("projects", a.repick, options=o, status="queued", progress=0, error="", cancel=0)
-        jobs.run_project(a.repick)
+        import threading
+        th = threading.Thread(target=jobs.run_project, args=(a.repick,))
+        t0 = time.time()
+        th.start()
+        lastl = None
+        while th.is_alive():
+            q = db.one("SELECT status,step,progress FROM projects WHERE id=?", (a.repick,))
+            line = f"{time.time() - t0:6.1f}s {q['progress'] * 100:5.1f}% {q['step']}"
+            if q["step"] != (lastl or ("", ""))[1] if False else line.split("%")[1] != (lastl or "").split("%")[-1]:
+                print(line, flush=True)
+            lastl = line
+            time.sleep(0.5)
+        print(f"total {time.time() - t0:.1f}s")
         p = db.one("SELECT status,error FROM projects WHERE id=?", (a.repick,))
         if p["status"] != "ready":
             sys.exit(f"Failed: {p['error']}")
         for c in db.q("SELECT * FROM clips WHERE project_id=? ORDER BY score DESC", (a.repick,)):
             seo = json.loads(c["seo"])
-            print(f"{c['id']} {c['start_s']:.0f}-{c['end_s']:.0f}s | {c['title']} | {' '.join(seo['hashtags'])}")
+            print(f"{c['id']} {c['start_s']:.0f}-{c['end_s']:.0f}s ({c['end_s'] - c['start_s']:.0f}s) | {c['title']} | {' '.join(seo['hashtags'][:6])}")
         return
     if not a.url:
         sys.exit("url or --repick required")

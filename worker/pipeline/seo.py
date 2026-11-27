@@ -39,7 +39,7 @@ def _lst(x):
 def norm_tags(tags, n=10, pad=()) -> list:
     tags = _lst(tags)
     out = []
-    for t in list(tags or []) + list(pad) + DEFAULT_TAGS:
+    for t in list(tags or []) + list(pad) + (DEFAULT_TAGS if not pad else []):
         t = norm_tag(t)
         if t and t not in out:
             out.append(t)
@@ -126,10 +126,29 @@ def fit_description(desc: str, hashtags: list, keywords: list, title: str) -> st
     return body.strip() + "\n\n" + " ".join(hashtags)
 
 
-def normalize_seo(raw, clip_title="", clip_hook="", selected=0, trend_sources=None, kw_hint=()) -> dict:
+def _clip_tag(text, hashtags, anchors, generic):
+    taken = set(anchors[:1])
+    for m in re.findall(r"#\w+", str(text or "")):
+        t = norm_tag(m)
+        if t and t not in taken and t not in generic:
+            return t
+    for t in hashtags:
+        if t not in taken and t not in generic and t not in anchors:
+            return t
+    for t in anchors[1:] + list(generic):
+        if t not in taken:
+            return t
+    return "#shorts"
+
+
+def normalize_seo(raw, clip_title="", clip_hook="", selected=1, trend_sources=None, kw_hint=(),
+                  anchors=None, generic=None) -> dict:
     raw = raw if isinstance(raw, dict) else {}
-    hashtags = norm_tags(raw.get("hashtags"), 10)
-    keywords = norm_keywords(raw.get("keywords"), 10, kw_hint)
+    anchors = [a for a in (anchors or []) if a]
+    gen = list(generic or DEFAULT_TAGS)
+    hashtags = norm_tags(anchors[:3] + _lst(raw.get("hashtags")), 10, gen)
+    anchor_kw = [a[1:] for a in anchors[:3]]
+    keywords = norm_keywords(anchor_kw + _lst(raw.get("keywords")), 10, kw_hint)
     by_style = {}
     ordered = []
     for t in _lst(raw.get("titles")):
@@ -149,13 +168,32 @@ def normalize_seo(raw, clip_title="", clip_hook="", selected=0, trend_sources=No
                                     "clickbait": f"You Won't Believe This: {base}",
                                     "question": f"Why Does This Matter? {base}",
                                     "number": f"3 Things To Know: {base}"}[st]
-        tg = title_tags(text, hashtags)
+        tg = [anchors[0], _clip_tag(text, hashtags, anchors, set(gen))] if anchors else title_tags(text, hashtags)
         titles.append({"style": st, "text": fit_title(text, tg)})
-    sel = selected if isinstance(selected, int) and 0 <= selected < 5 else 0
+    sel = selected if isinstance(selected, int) and 0 <= selected < 5 else 1
     return {"titles": titles, "selected_title": sel,
             "description": fit_description(raw.get("description", ""), hashtags, keywords, base),
             "hashtags": hashtags, "keywords": keywords,
             "trend_sources": [str(x) for x in (trend_sources or [])]}
+
+
+def _norm_words(s):
+    return re.findall(r"[a-z0-9]+", str(s).lower())
+
+
+def bad_titles(seo: dict, project_title: str) -> list:
+    """Indexes of titles whose first 4 words match the video title's, or that contain the whole video title."""
+    pw = _norm_words(project_title)
+    if len(pw) < 2:
+        return []
+    bad = []
+    for i, t in enumerate(seo.get("titles", [])):
+        tw = _norm_words(strip_tags(t["text"]))
+        k = min(4, len(pw))
+        overlap = len(set(tw) & set(pw)) / max(1, len(set(tw)))
+        if tw[:k] == pw[:k] or " ".join(pw) in " ".join(tw) or (len(tw) >= 3 and overlap >= 0.75):
+            bad.append(i)
+    return bad
 
 
 def validate_seo(seo: dict) -> list:
@@ -423,44 +461,63 @@ def pick_topic(phrases: list, project_title: str, avoid=()) -> str:
     return tp[0] if tp else "this story"
 
 
+NO_SPEECH_TEMPLATES = {
+    "simple": ["{T} Moment At {ts}", "{T} Highlights At {ts}", "Inside The {T} Action At {ts}"],
+    "hook": ["{T} Chaos At {ts}", "Nobody Expected This In {T} ({ts})", "The Wildest {T} Moment At {ts}"],
+    "clickbait": ["This {T} Moment Is Insane ({ts})", "{T} Gets Out Of Hand At {ts}", "You Missed This In {T} ({ts})"],
+    "question": ["What Just Happened In {T} At {ts}?", "Can You Survive This {T} Moment ({ts})?",
+                 "Is This The Best {T} Moment? ({ts})"],
+    "number": ["1 Crazy {T} Moment At {ts}", "3 Seconds That Changed {T} ({ts})", "{T} In 30 Seconds ({ts})"],
+}
+
+
 def basic_seo(title: str, hook: str, text: str, fetch=None, use_trends: bool = True, project_title: str = "",
-              rank: int = 0, avoid=()) -> dict:
+              rank: int = 0, avoid=(), meta=None, ts: str = "") -> dict:
     """Template-based SEO with keyword extraction and autocomplete grounding. No LLM.
 
-    `rank` rotates the template variants so clips of one project don't repeat titles.
-    """
+    `rank` rotates the template variants so clips of one project don't repeat titles; `meta` is the video
+    context (tags/categories) used for anchor hashtags and gaming-aware generic tags."""
     import os
     phrases = extract_phrases(text, title=project_title)
-    topic = pick_topic(phrases, project_title, avoid)
+    anchors = context_tags(project_title, meta)
+    aphrase = anchor_phrase(project_title, meta)
+    topic = pick_topic(phrases, project_title, avoid) if phrases else (aphrase or pick_topic([], project_title, avoid))
     phrases = [topic] + [p for p in phrases if p != topic and len(p.replace(" ", "")) >= 4]
     if len(phrases) < 2:
         phrases += [p for p in extract_phrases(project_title, 3, min_count=1) if p not in phrases]
-    T = _title_case(" ".join(topic.split()[:2]))
+    T = _title_case(" ".join(topic.split()[:2])) if len(topic) > 4 or not topic.isalpha() else topic.upper()
+    if re.fullmatch(r"[a-z]{2,6} \d{1,2}|[a-z]{3,6}", topic) and topic == aphrase:
+        T = topic.upper()
     sugg, sources = ([], [])
     if use_trends and (fetch or not os.environ.get("SC_NO_TRENDS")):
-        sugg, sources = trend_context(*phrases[:2], fetch=fetch)
+        seeds = ([aphrase] if aphrase else []) + [p for p in phrases[:2] if p != aphrase]
+        sugg, sources = trend_context(*seeds[:2], fetch=fetch)
     adj = ADJ[(rank + sum(map(ord, topic))) % len(ADJ)]
     titles = []
+    quiet = not (text or "").strip() and ts
+    if quiet and aphrase:
+        T = aphrase.upper() if len(aphrase) <= 8 else _title_case(aphrase)
     for si, st in enumerate(STYLES):
-        tpls = TEMPLATES[st]
-        titles.append({"style": st, "text": tpls[(rank + si * 3) % len(tpls)].format(T=T, A=adj)})
+        tpls = NO_SPEECH_TEMPLATES[st] if quiet else TEMPLATES[st]
+        titles.append({"style": st, "text": tpls[(rank + si * 3) % len(tpls)].format(T=T, A=adj, ts=ts)})
     topic_tags = []
     for ph in phrases[:3]:
         t = norm_tag(ph)
-        if t and 5 <= len(t) <= 17 and t not in topic_tags:
+        if t and 5 <= len(t) <= 17 and t not in topic_tags and t not in anchors:
             topic_tags.append(t)
     topic_tags = topic_tags[:2]
-    rot = rank % (len(GENERIC_TAGS) - 3)
-    generics = GENERIC_TAGS[:3] + GENERIC_TAGS[3 + rot:] + GENERIC_TAGS[3:3 + rot]
-    hashtags = norm_tags(topic_tags, 10, generics)
+    gen = generic_tags(meta)
+    rot = rank % max(1, len(gen) - 3)
+    generics = gen[:3] + gen[3 + rot:] + gen[3:3 + rot]
     kws = list(phrases) + [x for x in sugg if len(x.split()) >= 2][:6]
     kws += [f"{topic} explained", f"{topic} tips", f"{topic} shorts"]
     summ = summary_sentences(text, phrases)
-    desc = f"Here is what nobody tells you about {topic}.\n\n" + " ".join(summ) + \
+    body = " ".join(summ) if summ else (title or "")
+    desc = f"Here is what nobody tells you about {topic}.\n\n" + body + \
         f"\n\nLike this video and subscribe for more about {topic}. What do you think about {topic}? Tell us in the comments."
-    raw = {"titles": titles, "description": desc, "hashtags": hashtags, "keywords": kws}
+    raw = {"titles": titles, "description": desc, "hashtags": topic_tags, "keywords": kws}
     out = normalize_seo(raw, strip_tags(titles[0]["text"]), strip_tags(titles[1]["text"]),
-                        trend_sources=sources, kw_hint=phrases)
+                        trend_sources=sources, kw_hint=phrases, anchors=anchors, generic=generics)
     out["_topic"] = T
     return out
 
@@ -469,3 +526,63 @@ def template_seo(title: str, hook: str, transcript_text: str = "", fetch=None) -
     out = basic_seo(title, hook, transcript_text, fetch)
     out.pop("_topic", None)
     return out
+
+
+GAMING_TAGS = ["#gaming", "#gameplay", "#gamer", "#gamingshorts", "#shorts", "#videogames", "#letsplay",
+               "#gamers", "#games", "#gamingvideos"]
+ACR_SKIP = {"TED", "FULL", "LIVE", "OFFICIAL", "HDR", "ASMR", "NEW", "TOP", "BEST"}
+CTX_STOP = set("minutes minute hours hour part full episode official video free roam more best new top live "
+               "highlights compilation vs and the".split())
+
+
+def is_gaming(meta) -> bool:
+    return any("gaming" in str(c).lower() for c in ((meta or {}).get("categories") or []))
+
+
+def generic_tags(meta=None) -> list:
+    return list(GAMING_TAGS) if is_gaming(meta) else list(DEFAULT_TAGS)
+
+
+def context_tags(title: str, meta=None, n: int = 4) -> list:
+    """Hashtags derived from the video title and its yt-dlp tags (e.g. #gta6 #gta #gtaonline)."""
+    meta = meta or {}
+    out = []
+
+    def add(t):
+        t = norm_tag(t)
+        if t and 4 <= len(t) <= 19 and t not in out and t[1:] not in CTX_STOP:
+            out.append(t)
+
+    for m in re.finditer(r"\b([A-Za-z]{2,10})[ \-]?(\d{1,2})\b", title or ""):
+        if m.group(1).isupper():
+            add(m.group(1) + m.group(2))
+    for w in re.findall(r"\b[A-Z]{3,6}\b", title or ""):
+        if w not in ACR_SKIP:
+            add(w)
+    for t in (meta.get("tags") or [])[:8]:
+        if len(str(t).split()) <= 3:
+            add(t)
+    for w in re.findall(r"\b[A-Z][a-z]{3,}\b", title or ""):
+        if w.lower() not in BIG_STOP:
+            add(w)
+        if len(out) >= n:
+            break
+    return out[:n]
+
+
+def anchor_phrase(title: str, meta=None) -> str:
+    """Short topic phrase from the video context, used as autocomplete seed / fallback topic ('gta 6')."""
+    t = (title or "")
+    m = re.search(r"\b([A-Z]{2,10})[ \-]?(\d{1,2})\b", t)
+    if m:
+        return f"{m.group(1)} {m.group(2)}".lower()
+    tags = (meta or {}).get("tags") or []
+    if tags:
+        return str(tags[0]).lower()
+    ph = extract_phrases(t, 1, min_count=1)
+    if ph:
+        return ph[0]
+    m = re.search(r"\b([A-Z]{3,6})\b", t)
+    return m.group(1).lower() if m and m.group(1) not in ACR_SKIP else ""
+
+

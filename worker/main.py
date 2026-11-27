@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from . import assets, db, jobs, paths, settings
 from .pipeline import download as dl
 from .pipeline import overlay, pick, transcribe
+from .pipeline import render as render_mod
 from .pipeline import seo as seomod
 from .pipeline import captions as capmod
 from .spec import deep_merge, get_template, load_templates
@@ -43,8 +44,44 @@ async def _validation(request, exc):
     return JSONResponse({"detail": "; ".join(msgs)}, status_code=422)
 
 
-def err(code, msg):
+class ApiError(Exception):
+    def __init__(self, status, msg, error_code=None, fix=None):
+        self.status, self.msg, self.error_code, self.fix = status, msg, error_code, fix
+
+
+@app.exception_handler(ApiError)
+async def _api_error(request, exc):
+    body = {"detail": exc.msg}
+    if exc.error_code:
+        body["error_code"] = exc.error_code
+    if exc.fix:
+        body["fix"] = exc.fix
+    return JSONResponse(body, status_code=exc.status)
+
+
+def err(code, msg, error_code=None, fix=None):
+    if error_code or fix:
+        raise ApiError(code, msg, error_code, fix)
     raise HTTPException(code, msg)
+
+
+def check_provider(prov: str):
+    """Preflight: raise a 400 with error_code + fix hint when the provider can't run."""
+    if prov == "claude" and not settings.anthropic_key():
+        err(400, "No Anthropic API key set. Add ANTHROPIC_API_KEY in Settings, or choose Basic (no AI).",
+            "provider_not_ready", {"item": "claude", "action": "set_key"})
+    if prov == "ollama":
+        st = settings.ollama_status()
+        if not st["up"]:
+            installed = shutil.which("ollama") or Path("/Applications/Ollama.app").exists()
+            err(400, f"Ollama is not running at {settings.ollama_url()}. Start Ollama, or use Basic (no AI)."
+                if installed else "Ollama isn't installed. Install it from https://ollama.com/download, or use Basic (no AI).",
+                "provider_not_ready", {"item": "ollama", "action": "start" if installed else "install_help"})
+        if not st["ready"]:
+            m = st["model"]
+            err(400, f"Ollama is running but the model {m} isn't downloaded. Run: ollama pull {m}, or pick a model "
+                     f"you have in Settings, or use Basic.", "model_missing",
+                {"item": "ollama", "action": "pull", "model": m, "installed": st["models"]})
 
 
 # ------------------------------------------------------------------ health / settings
@@ -54,15 +91,19 @@ def whisper_models():
         if base.exists():
             for p in base.glob("models--*faster-whisper-*"):
                 out.append(p.name.split("faster-whisper-")[-1])
+            for p in base.glob("models--mlx-community--whisper-*"):
+                out.append(p.name.split("whisper-")[-1].removesuffix("-mlx") + " (mlx)")
     return sorted(set(out))
 
 
 @app.get("/health")
 def health():
     av = settings.providers_available()
-    up = "ollama" in av
-    return {"providers_available": av, "ok": True, "ffmpeg": Path(paths.FFMPEG).exists(), "whisper_models": whisper_models(),
-            "ollama_up": up, "anthropic_key_set": bool(settings.anthropic_key())}
+    ost = settings.ollama_status()
+    up = ost["up"]
+    return {"whisper_engines_available": transcribe.engines_available(),
+            "encoders_available": render_mod.encoders_available(), "providers_available": av, "ok": True, "ffmpeg": Path(paths.FFMPEG).exists(), "whisper_models": whisper_models(),
+            "ollama_up": up, "ollama_models": ost["models"], "ollama_model_ready": ost["ready"], "anthropic_key_set": bool(settings.anthropic_key())}
 
 
 @app.get("/settings")
@@ -74,9 +115,18 @@ def get_settings():
 def put_settings(body: dict):
     if body.get("ai_provider") not in (None, "claude", "ollama", "basic"):
         err(400, "ai_provider must be 'claude', 'ollama' or 'basic'.")
-    if body.get("whisper_model") not in (None, "tiny", "base", "small", "medium", "large-v3", "large-v2",
-                                         "distil-large-v3", "turbo", "tiny.en", "base.en", "small.en", "medium.en"):
+    if body.get("whisper_model") not in (None, *transcribe.MODELS):
         err(400, "Unknown whisper model.")
+    if body.get("whisper_engine") not in (None, "auto", "mlx", "faster"):
+        err(400, "whisper_engine must be auto, mlx or faster.")
+    if body.get("encoder") not in (None, "auto", "videotoolbox", "x264"):
+        err(400, "encoder must be auto, videotoolbox or x264.")
+    ka = body.get("ollama_keep_alive")
+    if ka is not None and not re.fullmatch(r"-?\d+(s|m|h)?", str(ka)):
+        err(400, "ollama_keep_alive must look like 10m, 300s or 1h.")
+    rc = body.get("render_concurrency")
+    if rc is not None and (not isinstance(rc, int) or not 1 <= rc <= 8):
+        err(400, "render_concurrency must be an integer 1-8.")
     return settings.put_settings(body)
 
 
@@ -96,7 +146,7 @@ def project_json(p):
     n = db.one("SELECT COUNT(*) c FROM clips WHERE project_id=?", (p["id"],))["c"]
     return {"id": p["id"], "youtube_url": p["youtube_url"], "title": p["title"], "thumbnail_url": p["thumbnail_url"],
             "duration_s": p["duration_s"], "status": p["status"], "step": p["step"], "progress": p["progress"],
-            "error": p["error"], "created_at": p["created_at"], "clip_count": n}
+            "error": p["error"], "error_code": p.get("error_code", ""), "created_at": p["created_at"], "clip_count": n}
 
 
 def get_project(pid):
@@ -120,14 +170,7 @@ def create_project(body: dict):
     prov = body.get("ai_provider")
     if prov not in (None, "claude", "ollama", "basic"):
         err(400, "ai_provider must be 'claude', 'ollama' or 'basic'.")
-    eff = prov or settings.get_settings()["ai_provider"]
-    if eff == "claude" and not settings.anthropic_key():
-        err(400, "No Anthropic API key set. Add ANTHROPIC_API_KEY in Settings, or choose Basic (no AI).")
-    if eff == "ollama":
-        try:
-            httpx.get(f"{settings.ollama_url()}/api/tags", timeout=1.5)
-        except Exception:
-            err(400, f"Ollama is not running at {settings.ollama_url()}. Install and start Ollama, or choose Basic (no AI).")
+    check_provider(prov or settings.get_settings()["ai_provider"])
     pid = db.new_id()
     opts = {"clip_length": cl, "max_clips": mc, "language": body.get("language", "auto"), "ai_provider": prov}
     db.insert("projects", id=pid, youtube_url=url, status="queued", step="Queued", options=opts, created_at=db.now())
@@ -183,11 +226,19 @@ def cancel_project(pid: str):
 
 
 @app.post("/projects/{pid}/retry")
-def retry_project(pid: str):
+def retry_project(pid: str, body: dict | None = None):
     p = get_project(pid)
+    prov = (body or {}).get("ai_provider")
+    if prov is not None:
+        if prov not in ("claude", "ollama", "basic"):
+            err(400, "ai_provider must be 'claude', 'ollama' or 'basic'.")
+        check_provider(prov)
+        o = json.loads(p["options"])
+        o["ai_provider"] = prov
+        db.update("projects", pid, options=o)
     if p["status"] not in ("error", "cancelled", "ready"):
         err(409, "Project is still running.")
-    db.update("projects", pid, status="queued", step="Queued", progress=0, error="", cancel=0)
+    db.update("projects", pid, status="queued", step="Queued", progress=0, error="", error_code="", cancel=0)
     jobs.project_q.put(pid)
     return project_json(get_project(pid))
 
@@ -346,7 +397,8 @@ def regenerate_seo(cid: str, body: dict | None = None):
     try:
         new = pick.regenerate_seo(c["title"], c["hook"], text, tone, body.get("language"), cfg["ai_provider"], cfg,
                                   settings.anthropic_key(), settings.ollama_url(),
-                                  project_title=(db.one("SELECT title FROM projects WHERE id=?", (c["project_id"],)) or {}).get("title", ""))
+                                  project_title=(db.one("SELECT title FROM projects WHERE id=?", (c["project_id"],)) or {}).get("title", ""),
+                                  video_meta=json.loads((db.one("SELECT meta FROM projects WHERE id=?", (c["project_id"],)) or {}).get("meta") or "{}"))
     except pick.PickError as e:
         err(400, str(e))
     db.update("clips", cid, seo=new)
@@ -540,3 +592,83 @@ def delete_asset(aid: str):
     (paths.DATA / r["path"]).unlink(missing_ok=True)
     db.ex("DELETE FROM assets WHERE id=?", (aid,))
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ setup & dependencies
+from . import setup_mgr  # noqa: E402
+
+
+@app.get("/setup")
+def setup_checklist():
+    return setup_mgr.checklist()
+
+
+@app.post("/setup/tasks")
+def setup_create_task(body: dict):
+    try:
+        return setup_mgr.create_task(body).json()
+    except ValueError as e:
+        err(400, str(e))
+
+
+@app.get("/setup/tasks")
+def setup_tasks():
+    return setup_mgr.list_tasks()
+
+
+def _task(tid):
+    t = setup_mgr.get_task(tid)
+    if not t:
+        err(404, "Task not found.")
+    return t
+
+
+@app.get("/setup/tasks/{tid}")
+def setup_task(tid: str):
+    return _task(tid).json()
+
+
+@app.get("/setup/tasks/{tid}/events")
+def setup_task_events(tid: str):
+    t = _task(tid)
+    return StreamingResponse(sse(lambda: t.json(), {"done", "error", "cancelled"}), media_type="text/event-stream",
+                             headers=SSE_HEADERS)
+
+
+@app.post("/setup/tasks/{tid}/cancel")
+def setup_cancel(tid: str):
+    t = _task(tid)
+    t.cancel = True
+    return t.json()
+
+
+@app.post("/setup/ollama/start")
+def setup_ollama_start():
+    try:
+        return setup_mgr.ollama_start()
+    except RuntimeError as e:
+        err(400, str(e), "provider_not_ready", {"item": "ollama", "action": "install_help"})
+
+
+@app.get("/setup/ollama/models")
+def setup_ollama_models():
+    return setup_mgr.ollama_models()
+
+
+@app.delete("/setup/ollama/models/{name:path}")
+def setup_ollama_delete(name: str):
+    try:
+        setup_mgr.ollama_delete(name)
+    except Exception as e:
+        err(400, str(e))
+    return {"ok": True}
+
+
+@app.get("/setup/whisper/models")
+def setup_whisper_models():
+    return setup_mgr.whisper_models()
+
+
+@app.post("/setup/claude/test")
+def setup_claude_test(body: dict | None = None):
+    return setup_mgr.claude_test((body or {}).get("api_key"))

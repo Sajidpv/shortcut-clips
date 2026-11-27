@@ -26,11 +26,52 @@ class Ctx:
     asset_path: callable = lambda aid: None
     asset_kind_path: callable = None  # unused hook
     music_path: str | None = None
+    encoder: str = "x264"            # x264 | videotoolbox (already resolved, see encoder_for)
     extra: dict = field(default_factory=dict)
 
 
 from . import framing
 from .framing import crop_geom, even  # noqa: F401  (re-exported for tests)
+
+
+import functools
+
+
+@functools.lru_cache(maxsize=1)
+def encoders_available() -> list:
+    out = ["x264"]
+    try:
+        r = subprocess.run([paths.FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=20)
+        if "h264_videotoolbox" in r.stdout:
+            out.append("videotoolbox")
+    except Exception:
+        pass
+    return out
+
+
+def encoder_for(setting: str) -> str:
+    """auto -> videotoolbox when ffmpeg has it, else x264."""
+    av = encoders_available()
+    if setting == "x264":
+        return "x264"
+    return "videotoolbox" if "videotoolbox" in av else "x264"
+
+
+VT_QUALITY = 65
+
+
+def video_args(encoder: str) -> list:
+    if encoder == "videotoolbox":
+        return ["-c:v", "h264_videotoolbox", "-q:v", str(VT_QUALITY), "-allow_sw", "1", "-realtime", "0",
+                "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", "30"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30"]
+
+
+def swap_encoder(cmd: list, encoder: str) -> list:
+    """Replace the video codec arguments of a prepared command (used for the x264 fallback)."""
+    i = cmd.index("-c:v")
+    j = cmd.index("-c:a")
+    return cmd[:i] + video_args(encoder) + cmd[j:]
 
 
 def _x(pane):
@@ -167,7 +208,7 @@ def prepare(ctx: Ctx):
     script.write_text(";\n".join(g))
     cmd = [paths.FFMPEG, "-y", "-hide_banner", "-loglevel", "error", *inputs,
            "-filter_complex_script", str(script), "-map", "[vout]", "-map", "[aout]",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30",
+           *video_args(ctx.encoder),
            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-t", f"{out_dur:.3f}",
            "-progress", "pipe:1", "-nostats", ctx.out_path]
     srt_words = cap.apply_edits(owords, spec["captions"].get("word_edits"), spec["captions"].get("uppercase", False))

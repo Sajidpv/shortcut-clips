@@ -46,6 +46,11 @@ def init():
     paths.ensure_dirs()
     with _lock, conn() as c:
         c.executescript(SCHEMA)
+        pc = [r["name"] for r in c.execute("PRAGMA table_info(projects)")]
+        if "meta" not in pc:
+            c.execute("ALTER TABLE projects ADD COLUMN meta TEXT DEFAULT '{}'")
+        if "error_code" not in pc:
+            c.execute("ALTER TABLE projects ADD COLUMN error_code TEXT DEFAULT ''")
         cols = [r["name"] for r in c.execute("PRAGMA table_info(clips)")]
         if "seo" not in cols:
             c.execute("ALTER TABLE clips ADD COLUMN seo TEXT DEFAULT '{}'")

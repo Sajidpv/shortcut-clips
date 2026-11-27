@@ -3,12 +3,14 @@ import Link from "next/link";
 import { AlertTriangle } from "lucide-react";
 import type { Health, ProviderId, ProviderInfo } from "@/lib/types";
 import { Chip } from "./ui";
+import { CopyButton } from "./Seo";
 
 const LABEL: Record<ProviderId, string> = { claude: "Claude", ollama: "Local Ollama", basic: "Basic (no AI)" };
 const DEFAULT_REASON: Record<ProviderId, string> = { claude: "Anthropic API key missing", ollama: "Ollama is not running", basic: "Unavailable" };
 
 export function providerStatus(h: Health | null, id: ProviderId): { available: boolean; reason: string | null } {
   if (!h) return { available: true, reason: null }; // unknown: do not block
+  if (id === "ollama" && h.ollama_up && h.ollama_model_ready === false) return { available: false, reason: "Ollama model not downloaded" };
   const pa = h.providers_available;
   let info: ProviderInfo | undefined;
   if (Array.isArray(pa)) info = pa.includes(id);
@@ -20,7 +22,7 @@ export function providerStatus(h: Health | null, id: ProviderId): { available: b
   return { available: ok, reason: ok ? null : info.reason || DEFAULT_REASON[id] };
 }
 
-export function ProviderToggle({ value, onChange, health }: { value: ProviderId; onChange: (p: ProviderId) => void; health: Health | null }) {
+export function ProviderToggle({ value, onChange, health, ollamaModel }: { value: ProviderId; onChange: (p: ProviderId) => void; health: Health | null; ollamaModel?: string }) {
   const cur = providerStatus(health, value);
   return (
     <div>
@@ -38,6 +40,9 @@ export function ProviderToggle({ value, onChange, health }: { value: ProviderId;
       {!cur.available && (
         <span className="mt-2 flex flex-wrap items-center gap-2"><Chip tone="warn"><AlertTriangle size={12} /> {cur.reason}</Chip>
           {value === "claude" && <Link href="/settings" className="text-xs font-medium text-accent underline">Add Claude key in Settings</Link>}</span>
+      )}
+      {health?.ollama_up && health.ollama_model_ready === false && (
+        <span className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">Ollama model not downloaded <code className="rounded bg-surface2 px-1.5 py-0.5 text-fg">ollama pull {ollamaModel || "<model>"}</code><CopyButton label="Copy" text={`ollama pull ${ollamaModel || ""}`.trim()} /></span>
       )}
       {(["claude", "ollama", "basic"] as const).filter((p) => p !== value).map((p) => { const st = providerStatus(health, p); return !st.available ? <span key={p} className="mt-1 block text-[11px] text-muted">{LABEL[p]}: {st.reason}</span> : null; })}
     </div>

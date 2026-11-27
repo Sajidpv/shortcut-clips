@@ -86,36 +86,57 @@ def _mouth_motion(g0, g1, box):
 
 
 def run(video: str, start: float, end: float, out: str, step: float = 0.25, force_haar: bool = False):
+    """Sequential decode of just [start,end]: one seek, then grab() frames in order (a seek per sample would
+    re-decode a whole GOP each time). Frames are resized to WORK_W before detection."""
     import cv2
     cap = cv2.VideoCapture(video)
     W = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
     H = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     det = Detector(force_haar)
-    samples, t = [], 0.0
-    while start + t < end:
-        cap.set(cv2.CAP_PROP_POS_MSEC, (start + t) * 1000)
-        ok, frame = cap.read()
+    cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
+    cur = 0  # index (relative to clip start) of the next frame cap will deliver
+
+    def small_of(frame):
+        scale = WORK_W / frame.shape[1] if frame.shape[1] > WORK_W else 1.0
+        return cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1.0 else frame
+
+    samples, k = [], 0
+    while start + k * step < end:
+        target = int(round(k * step * fps))
+        ok = True
+        while cur < target:
+            ok = cap.grab()
+            if not ok:
+                break
+            cur += 1
         if not ok:
             break
-        scale = WORK_W / frame.shape[1] if frame.shape[1] > WORK_W else 1.0
-        small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1.0 else frame
+        ok, frame = cap.read()
+        cur += 1
+        if not ok:
+            break
+        small = small_of(frame)
         sw, sh = small.shape[1], small.shape[0]
         boxes = det.detect(small)
         g0 = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         g1 = g0
         if boxes:
-            for _ in range(3):  # ~0.1 s later
-                ok2, f2 = cap.read()
-                if not ok2:
+            for _ in range(2):
+                if not cap.grab():
                     break
+                cur += 1
+            ok2, f2 = cap.read()
+            if ok2:
+                cur += 1
                 g1 = cv2.cvtColor(cv2.resize(f2, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         faces = []
         for (x, y, w, h, sc) in boxes:
             faces.append({"cx": round((x + w / 2) / sw, 4), "cy": round((y + h / 2) / sh, 4),
                           "w": round(w / sw, 4), "h": round(h / sh, 4), "score": round(sc, 3),
                           "motion": round(_mouth_motion(g0, g1, (x, y, w, h)), 4)})
-        samples.append({"t": round(t, 3), "faces": faces})
-        t += step
+        samples.append({"t": round(k * step, 3), "faces": faces})
+        k += 1
     cap.release()
     with open(out, "w") as f:
         json.dump({"width": W, "height": H, "detector": det.name, "step": step, "samples": samples}, f)

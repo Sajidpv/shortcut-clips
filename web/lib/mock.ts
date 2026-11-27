@@ -1,5 +1,5 @@
 import { DEFAULT_SPEC, deepMerge } from "./editSpec";
-import type { Asset, BrandKit, Clip, EditSpec, Health, NewProjectBody, Project, Render, Settings, Template, Transcript } from "./types";
+import type { ProviderId, SetupItem, SetupState, SetupTask, Asset, BrandKit, Clip, EditSpec, Health, NewProjectBody, Project, Render, Settings, Template, Transcript } from "./types";
 
 const TEXT = `Most people think success comes from working harder. It does not. The real secret is deciding what to ignore. When I started my first company I said yes to everything. Every meeting, every request, every shiny idea. Within a year I was exhausted and the business was going nowhere. Then a mentor told me something that changed my mind completely. He said your focus is the most valuable asset you own. Guard it like money. So I made a list of the three things that actually moved the needle. Everything else got a polite no. Revenue doubled in six months. Here is the framework I used. First, write down every task you did last week. Second, circle the ones that produced a result you can measure. Third, delete or delegate everything else. It sounds simple and it is. The hard part is the discomfort of disappointing people. You will feel guilty. You will worry they will leave. Most of them never notice. The ones who do respect you more for having boundaries. Now let me tell you about the biggest mistake I made. I hired fast and fired slow. A bad hire costs ten times their salary in lost momentum. Today I run a tiny team of five and we ship more than companies with fifty. Culture is not free snacks or a ping pong table. Culture is what you tolerate. If you tolerate mediocre work you will get more of it. Raise the bar and people rise to meet it. Another lesson came from failure. Our biggest product launch flopped in front of ten thousand people. I wanted to hide for a month. Instead I published the numbers openly and asked for feedback. The response was incredible. Customers redesigned half the product with us in public. That flop became our best marketing story. Failure is only fatal when you refuse to learn from it. So what should you do tomorrow morning? Pick one thing. Just one. Do it before you check your phone. Momentum is built from small wins stacked every single day. Do not wait for motivation. Build a system that works when you are tired. Systems beat willpower every time. If this helped, share it with a friend who needs to hear it. And remember that the goal is not to be busy. The goal is to be effective, free, and proud of what you build.`;
 
@@ -81,6 +81,7 @@ function seed(): DB {
   const db: DB = {
     projects: [
       { id: pid, youtube_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "How I Built a 7-Figure Company With 5 People", thumbnail_url: null, duration_s: 1260, status: "ready", step: null, progress: 1, error: null, created_at: Math.floor(Date.now() / 1000) - 3600, clip_count: clips.length },
+      { id: "p_err", youtube_url: "https://www.youtube.com/watch?v=abc123def45", title: "A 36 minute podcast episode", thumbnail_url: null, duration_s: 2160, status: "error", step: "analyzing", progress: 0.9, error: "Ollama model qwen2.5:7b is not downloaded. Run: ollama pull qwen2.5:7b", error_code: "provider_failed", created_at: Math.floor(Date.now() / 1000) - 600, clip_count: 0 },
     ],
     clips: {}, renders: [],
     kits: [{ id: "bk1", name: "Default kit", handle: "@shortcutclips", platform: "youtube", logo_asset_id: "a_logo1", fonts: ["Anton"], colors: ["#C6FF3D", "#FFFFFF"], defaults: { captions: { template_id: "bold_pop" } as never, handle: { enabled: true, text: "@shortcutclips" } as never }, is_default: true }],
@@ -100,7 +101,7 @@ function seed(): DB {
 }
 
 let db: DB | null = null;
-const KEY = "sc_mock_db_v1";
+const KEY = "sc_mock_db_v2";
 function load(): DB {
   if (db) return db;
   try { const s = localStorage.getItem(KEY); if (s) { db = JSON.parse(s); return db!; } } catch {}
@@ -114,7 +115,7 @@ function tick(p: Project, d: DB): Project {
   if (t0 && (p.status === "queued" || p.status === "downloading" || p.status === "transcribing" || p.status === "analyzing")) {
     const el = (Date.now() - t0) / 1000, tot = 5;
     if (el >= tot) { p.status = "ready"; p.step = null; p.progress = 1; p.clip_count = 6; delete d.t0[p.id]; if (!d.clips.c1 || d.clips.c1.project_id !== p.id) { const cl = mkClips(p.id); cl.forEach((c, i) => { const id = `${p.id}_c${i + 1}`; d.clips[id] = { ...c, id, edit_spec: deepMerge(DEFAULT_SPEC, { start: c.start_s, end: c.end_s, hook: { text: c.hook } }) }; }); } save(); }
-    else { const f = el / tot; p.status = f < 0.3 ? "downloading" : f < 0.6 ? "transcribing" : "analyzing"; p.step = p.status; p.progress = f; }
+    else { const f = el / tot; p.status = f < 0.3 ? "downloading" : f < 0.6 ? "transcribing" : "analyzing"; p.step = f < 0.3 ? `Downloading video: ${Math.round(f * 3000)} MB of 936 MB · 7.8 MB/s · 0:${String(Math.round(10 - f * 30)).padStart(2, "0")} left` : p.status; p.progress = f; }
   }
   return p;
 }
@@ -125,6 +126,61 @@ function tickRender(r: Render & { _t0: number }) {
   else { r.status = "rendering"; r.progress = f; }
   return r;
 }
+// ---- setup fixtures (persisted separately)
+interface MSetup { installed: string[]; tasks: (SetupTask & { _t0: number })[]; whisper: Record<string, boolean>; ytdlp: boolean; face: boolean; music: boolean; running: boolean; n: number }
+const SKEY = "sc_mock_setup_v1";
+let msetup: MSetup | null = null;
+function ms(): MSetup {
+  if (msetup) return msetup;
+  try { const s = localStorage.getItem(SKEY); if (s) { msetup = JSON.parse(s); return msetup!; } } catch {}
+  msetup = { installed: ["llama3.2:3b"], tasks: [], whisper: { tiny: true, base: true, small: false, medium: false, "large-v3": false }, ytdlp: false, face: false, music: false, running: true, n: 0 };
+  return msetup;
+}
+const msave = () => { try { localStorage.setItem(SKEY, JSON.stringify(msetup)); } catch {} };
+function mtick(): MSetup {
+  const m = ms();
+  for (const t of m.tasks) {
+    if (t.status !== "running") continue;
+    const f = (Date.now() - t._t0) / 3000;
+    if (f >= 1) {
+      t.status = "done"; t.progress = 1; t.detail = null;
+      if (t.kind === "ollama_pull" && t.target && !m.installed.includes(t.target)) m.installed.push(t.target);
+      if (t.kind === "whisper_download" && t.target) m.whisper[t.target] = true;
+      if (t.kind === "ytdlp_update") { t.detail = m.ytdlp ? "Already up to date" : "Updated to 2026.11.20"; m.ytdlp = true; }
+      if (t.kind === "face_model_download") m.face = true;
+      if (t.kind === "music_generate") m.music = true;
+    } else { t.progress = f; t.detail = `${(f * 4.7).toFixed(1)} GB of 4.7 GB · 18 MB/s · 0:${String(Math.ceil(3 - f * 3)).padStart(2, "0")} left`; }
+  }
+  msave();
+  return m;
+}
+const ollamaState = (d: DB): string => {
+  let o: string | null = null; try { o = localStorage.getItem("sc_mock_ollama"); } catch {}
+  if (o) return o;
+  const m = mtick();
+  if (m.tasks.some((t) => t.kind === "ollama_pull" && t.status === "running")) return "downloading";
+  if (!m.running) return "not_running";
+  return m.installed.includes(d.settings.ollama_model) ? "ok" : "model_missing";
+};
+function mockSetup(d: DB): SetupState {
+  const m = mtick(); const os = ollamaState(d);
+  const pull = m.tasks.find((t) => t.kind === "ollama_pull" && t.status === "running");
+  const wt = m.tasks.find((t) => t.kind === "whisper_download" && t.status === "running");
+  const items: SetupItem[] = [
+    { id: "ffmpeg", label: "Video engine (ffmpeg)", status: "ok", detail: "8.1.1", actions: [] },
+    { id: "ytdlp", label: "YouTube downloader", status: m.ytdlp ? "ok" : "outdated", detail: m.ytdlp ? "2026.11.20" : "2026.11.10", actions: ["update"] },
+    { id: "whisper", label: "Speech-to-text model", status: wt ? "downloading" : m.whisper[d.settings.whisper_model] ? "ok" : "missing", detail: d.settings.whisper_model, actions: m.whisper[d.settings.whisper_model] ? [] : ["download"], progress: wt ? wt.progress : 0.4 },
+    { id: "face_model", label: "Face detection model", status: m.face ? "ok" : "missing", actions: m.face ? [] : ["download"] },
+    { id: "claude", label: "Claude API", status: d.settings.anthropic_key_set ? "ok" : "missing", detail: d.settings.anthropic_key_set ? "key set" : undefined, actions: ["set_key", "test"] },
+    { id: "ollama", label: "Ollama (local AI)", status: os, detail: d.settings.ollama_model, actions: os === "ok" ? [] : os === "not_installed" ? ["install_help"] : os === "not_running" ? ["start"] : ["pull"], progress: pull?.progress ?? 0 },
+    { id: "music", label: "Bundled music", status: m.music ? "ok" : "missing", actions: m.music ? [] : ["generate"] },
+  ];
+  const ready: ProviderId[] = ["basic"];
+  if (d.settings.anthropic_key_set) ready.push("claude");
+  if (os === "ok") ready.push("ollama");
+  return { items, ready_providers: ready, can_start: true };
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clipOf = (d: DB, id: string) => { const c = d.clips[id]; if (!c) throw new Error("Clip not found"); return c; };
 const enrich = (d: DB, r: Render): Render => { const c = d.clips[r.clip_id]; return { ...r, seo: c?.seo, title: c?.seo ? c.seo.titles[c.seo.selected_title]?.text : c?.title, hashtags: c?.hashtags, description: c?.description }; };
@@ -149,7 +205,7 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
   const R = (re: RegExp) => (m = p.match(re));
   const M = method.toUpperCase();
 
-  if (p === "/health" ) return { ok: true, ffmpeg: true, whisper_models: ["tiny", "base", "small"], ollama_up: false, anthropic_key_set: d.settings.anthropic_key_set, providers_available: { claude: d.settings.anthropic_key_set ? { available: true } : { available: false, reason: "Anthropic API key missing" }, ollama: { available: false, reason: "Ollama is not running" }, basic: { available: true } } } satisfies Health;
+  if (p === "/health" ) return { ok: true, ffmpeg: true, whisper_models: ["tiny", "base", "small"], ollama_up: ollamaState(d) !== "not_running" && ollamaState(d) !== "not_installed", ollama_models: ms().installed, ollama_model_ready: ms().installed.includes(d.settings.ollama_model), anthropic_key_set: d.settings.anthropic_key_set, providers_available: { claude: d.settings.anthropic_key_set ? { available: true } : { available: false, reason: "Anthropic API key missing" }, ollama: ms().installed.includes(d.settings.ollama_model) ? { available: true } : { available: false, reason: "Ollama model not downloaded" }, basic: { available: true } } } satisfies Health;
   if (p === "/projects" && M === "POST") {
     const nb = b as unknown as NewProjectBody;
     const id = `p${++d.n}`;
@@ -164,7 +220,7 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
   }
   if (R(/^\/projects\/([^/]+)\/(cancel|retry)$/)) {
     const pr = d.projects.find((x) => x.id === m![1])!;
-    if (m![2] === "cancel") { pr.status = "cancelled"; delete d.t0[pr.id]; } else { pr.status = "queued"; pr.error = null; d.t0[pr.id] = Date.now(); }
+    if (m![2] === "cancel") { pr.status = "cancelled"; delete d.t0[pr.id]; } else { pr.status = "queued"; pr.error = null; pr.error_code = null; pr.progress = 0; d.t0[pr.id] = Date.now(); if (typeof b.ai_provider === "string") d.settings.ai_provider = b.ai_provider as never; }
     save(); return pr;
   }
   if (R(/^\/projects\/([^/]+)$/)) {
@@ -225,6 +281,24 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
     }
     const k = q.get("kind"); return d.assets.filter((a) => !k || a.kind === k);
   }
+  if (p === "/setup") return mockSetup(d);
+  if (p === "/setup/tasks" && M === "POST") {
+    const m = mtick(); const kind = b.kind as SetupTask["kind"]; const target = (b.model as string) ?? null;
+    const run = m.tasks.find((t) => t.kind === kind && t.target === target && t.status === "running"); if (run) return run;
+    const t = { id: `task${++m.n}`, kind, target, status: "running" as const, progress: 0, detail: "Starting…", error: null, _t0: Date.now() };
+    m.tasks.push(t); msave(); return t;
+  }
+  if (p === "/setup/tasks") { mtick(); return ms().tasks; }
+  if (R(/^\/setup\/tasks\/([^/]+)\/cancel$/)) { const t = ms().tasks.find((x) => x.id === m![1]); if (t) { t.status = "cancelled"; msave(); } return t; }
+  if (p === "/setup/ollama/start") { ms().running = true; msave(); return { ok: true }; }
+  if (p === "/setup/ollama/models") {
+    mtick();
+    return { installed: ms().installed.map((name) => ({ name, size_bytes: 4.7e9, modified: Math.floor(Date.now() / 1000) - 86400 })), system_ram_gb: 16,
+      recommended: [{ name: "qwen2.5:3b", size_gb: 1.9, ram_gb: 8, note: "fast, lighter quality" }, { name: "qwen2.5:7b", size_gb: 4.7, ram_gb: 16, note: "recommended" }, { name: "llama3.1:8b", size_gb: 4.9, ram_gb: 16 }, { name: "qwen2.5:14b", size_gb: 9, ram_gb: 32, note: "best quality, slower" }] };
+  }
+  if (R(/^\/setup\/ollama\/models\/(.+)$/) && M === "DELETE") { ms().installed = ms().installed.filter((n) => n !== decodeURIComponent(m![1])); msave(); return { ok: true }; }
+  if (p === "/setup/whisper/models") { mtick(); return Object.entries(ms().whisper).map(([name, downloaded]) => ({ name, engine: "faster-whisper", size_mb: { tiny: 75, base: 145, small: 480, medium: 1500, "large-v3": 3000 }[name] ?? 500, downloaded })); }
+  if (p === "/setup/claude/test") { const ok = !!(b.api_key || d.settings.anthropic_key_set); if (ok && b.api_key) { d.settings.anthropic_key_set = true; save(); } return { ok, model: d.settings.claude_model, error: ok ? null : "No API key set" }; }
   if (p === "/templates") return TEMPLATES;
   if (p === "/fonts") throw new Error("404");
   if (p === "/settings") { if (M === "PUT") { const { anthropic_api_key, ...rest } = b as Record<string, unknown>; if (anthropic_api_key) d.settings.anthropic_key_set = true; d.settings = { ...d.settings, ...(rest as object) }; save(); } return d.settings; }
