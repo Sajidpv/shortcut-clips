@@ -1,6 +1,6 @@
 # Shortcut Clips: parity report (2026-11-27)
 
-**Feature parity: 95.1 / 100.** 51 features are counted, and 40 of the 43 must-haves are done.
+**Feature parity: 97.9 / 100** (updated after face tracking + split; full breakdown in parity-score.md). 42 of 43 must-haves done; only the live Claude test remains.
 **Verdict: not shippable yet.** 3 must-haves are partial, and all three are being worked on or are blocked on a key.
 **Layout score:** not measured. clipsyou.com only renders in a browser, and no reference screenshots of it exist in `replica/screens/`. Parity here means doing the same job, so the feature score is the number that counts.
 
