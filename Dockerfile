@@ -8,7 +8,7 @@ COPY web/ ./
 ENV WORKER_URL=http://127.0.0.1:8787 NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 
-FROM python:3.11-slim
+FROM python:3.13-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg libglib2.0-0 ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*

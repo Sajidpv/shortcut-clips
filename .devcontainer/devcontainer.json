@@ -1,6 +1,6 @@
 {
   "name": "Shortcut Clips",
-  "image": "mcr.microsoft.com/devcontainers/python:3.11-bookworm",
+  "image": "mcr.microsoft.com/devcontainers/python:3.13-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/node:1": { "version": "20" }
   },
