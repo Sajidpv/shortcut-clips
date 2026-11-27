@@ -50,11 +50,19 @@ def init():
         for col, typ in (("tasks", "TEXT DEFAULT '[]'"), ("started_at", "REAL"), ("finished_at", "REAL")):
             if col not in pc:
                 c.execute(f"ALTER TABLE projects ADD COLUMN {col} {typ}")
+        for col, typ in (("ai_provider", "TEXT DEFAULT ''"), ("ai_model", "TEXT DEFAULT ''")):
+            if col not in pc:
+                c.execute(f"ALTER TABLE projects ADD COLUMN {col} {typ}")
+        rc = [r["name"] for r in c.execute("PRAGMA table_info(renders)")]
+        if "snapshot" not in rc:
+            c.execute("ALTER TABLE renders ADD COLUMN snapshot TEXT DEFAULT '{}'")
         if "meta" not in pc:
             c.execute("ALTER TABLE projects ADD COLUMN meta TEXT DEFAULT '{}'")
         if "error_code" not in pc:
             c.execute("ALTER TABLE projects ADD COLUMN error_code TEXT DEFAULT ''")
         cols = [r["name"] for r in c.execute("PRAGMA table_info(clips)")]
+        if "original" not in cols:
+            c.execute("ALTER TABLE clips ADD COLUMN original TEXT DEFAULT '{}'")
         if "seo" not in cols:
             c.execute("ALTER TABLE clips ADD COLUMN seo TEXT DEFAULT '{}'")
 

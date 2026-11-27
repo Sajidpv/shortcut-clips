@@ -2,7 +2,7 @@
 import { use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Download, FileText, LayoutTemplate, Music, Palette, Redo2, Scissors, Smile, Sparkles, Type, Undo2, Volume2, Captions, Search } from "lucide-react";
+import { ArrowLeft, Download, FileText, MoreHorizontal, LayoutTemplate, Music, Palette, Redo2, Scissors, Smile, Sparkles, Type, Undo2, Volume2, Captions, Search } from "lucide-react";
 import { api, watchRender } from "@/lib/api";
 import { useEditor, usePlayer, seekAbs, useSeo } from "@/lib/editorStore";
 import { withDefaults, FALLBACK_FONTS } from "@/lib/editSpec";
@@ -12,6 +12,8 @@ import { PlayerControls, PlayerController } from "@/components/editor/PlayerCont
 import { TranscriptPanel } from "@/components/editor/TranscriptPanel";
 import { EditorCtx } from "@/components/editor/context";
 import { AudioPanel, BrandPanel, CaptionsPanel, EffectsPanel, LayoutPanel, MusicPanel, SeoPanel, StickersPanel, TextPanel, TrimPanel } from "@/components/editor/Panels";
+import { SectionBar, resetAll, sectionShortcut } from "@/components/editor/SectionBar";
+import { isModified, pickSection, same, SPEC_SECTIONS, type Original } from "@/lib/sections";
 import { ClipSwitcher } from "@/components/editor/ClipSwitcher";
 import { confirmAction } from "@/components/Confirm";
 import type { Render } from "@/lib/types";
@@ -55,6 +57,10 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
   const kits = useAsync(() => api.brandKits());
   const assets = useAsync(() => api.assets());
   const fonts = useAsync(() => api.fonts());
+  const defs = useAsync(() => api.defaults(id), [id]);
+  const [menu, setMenu] = useState(false);
+  const spec = useEditor((s) => s.spec);
+  const seoNow = useSeo((s) => s.seo);
   const titleDirty = useRef(false);
   const titleRef = useRef(title);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -63,6 +69,7 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
   useEffect(() => {
     useEditor.getState().init(withDefaults(clip.edit_spec));
     useSeo.getState().set(clip.seo ?? null);
+    useSeo.getState().clear();
     usePlayer.setState({ playing: false, videoOk: true, loop: true });
     seekAbs(clip.edit_spec?.start ?? clip.start_s);
   }, [clip]);
@@ -129,11 +136,18 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
     } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
   }
 
+  const [origin] = useState<Original>(() => clip.original ?? { start_s: clip.start_s, end_s: clip.end_s, title: clip.title, hook: clip.hook, seo: clip.seo ?? null });
+  const defaultsSpec = withDefaults(defs.data ?? { start: origin.start_s, end: origin.end_s, hook: { text: origin.hook } });
+  const rctx = { defaults: defaultsSpec, original: origin, templates: templates.data || [] };
+  const modified: Record<string, boolean> = {};
+  if (spec) for (const sec of SPEC_SECTIONS) modified[sec] = isModified(sec, spec, rctx);
+  modified.seo = !!origin.seo && !!seoNow && !same(seoNow, origin.seo);
+  void pickSection;
   const words = tr.data?.words || [];
   const Panel = TABS.find((t) => t[0] === tab)?.[3];
   const data = {
     clipId: id, projectId: clip.project_id, templates: templates.data || [], fonts: fonts.data?.map((f) => f.id) || FALLBACK_FONTS,
-    kits: kits.data || [], assets: assets.data || [], reloadAssets: assets.reload, reloadKits: kits.reload, words, setTitle: (t: string) => { titleDirty.current = true; setTitle(t); },
+    kits: kits.data || [], assets: assets.data || [], reloadAssets: assets.reload, reloadKits: kits.reload, words, setTitle: (t: string) => { titleDirty.current = true; setTitle(t); }, title, defaults: defaultsSpec, original: origin,
     maxEnd: words.length ? words[words.length - 1].e + 1 : 1e6,
   };
   const transcript = tr.loading ? <div className="p-4"><div className="skeleton h-40 rounded-lg" /></div> : tr.error ? <div className="p-4"><ErrorBox message={tr.error} onRetry={tr.reload} /></div> : ready && <TranscriptPanel title={title} onTitle={(t) => { titleDirty.current = true; setTitle(t); }} />;
@@ -145,6 +159,10 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
         <header className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-surface px-3 py-2 sm:flex-nowrap sm:gap-3 sm:px-4">
           <a href={`/projects/${clip.project_id}`} onClick={(e) => { e.preventDefault(); void guardedGo(`/projects/${clip.project_id}`); }} aria-label="Back to project" className="grid h-11 w-11 place-items-center rounded text-muted hover:text-fg sm:h-8 sm:w-8"><ArrowLeft size={18} /></a>
           <input value={title} onChange={(e) => { titleDirty.current = true; setTitle(e.target.value); }} aria-label="Clip title" className="order-1 min-w-0 flex-1 basis-32 rounded bg-transparent px-2 py-1 text-base font-semibold hover:bg-surface2 focus:bg-surface2 focus:outline-none sm:order-none" />
+          <div className="relative order-2 sm:order-none">
+            <Button variant="ghost" size="sm" onClick={() => setMenu(!menu)} aria-label="More actions" aria-expanded={menu} data-testid="more-menu" className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"><MoreHorizontal size={16} /></Button>
+            {menu && (<><div className="fixed inset-0 z-40" onClick={() => setMenu(false)} aria-hidden /><div className="absolute right-0 top-full z-50 mt-1 w-44 rounded-lg border border-line bg-surface p-1 shadow-xl" role="menu"><button role="menuitem" data-testid="reset-all" className="min-h-11 w-full rounded-md px-3 text-left text-sm hover:bg-surface2 sm:min-h-9" onClick={() => { setMenu(false); void resetAll(data); }}>Reset all</button></div></>)}
+          </div>
           <Button variant="primary" onClick={doExport} disabled={!ready} data-testid="export" className="order-2 min-h-11 sm:order-none sm:min-h-0"><Download size={16} /> Export</Button>
           <div className="order-3 flex w-full items-center gap-1 sm:order-none sm:w-auto">
             {siblings.data && <ClipSwitcher clips={siblings.data} currentId={id} onGo={(cid) => void guardedGo(`/clips/${cid}`)} />}
@@ -162,12 +180,12 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto sm:flex-row sm:overflow-visible">
           <nav className="order-2 flex shrink-0 flex-row gap-0.5 overflow-x-auto border-b border-line bg-surface p-1.5 sm:order-1 sm:w-[68px] sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r" aria-label="Editor tools">
             {TABS.map(([k, l, I]) => (
-              <button key={k} onClick={() => setTab(k)} aria-pressed={tab === k} data-testid={`tab-${k}`} className={`flex min-h-11 min-w-16 shrink-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] font-medium sm:min-w-0 ${tab === k ? "bg-surface2 text-accent" : "text-muted hover:text-fg"}`}><I size={18} />{l}</button>
+              <button key={k} onClick={() => setTab(k)} aria-pressed={tab === k} data-testid={`tab-${k}`} className={`flex min-h-11 min-w-16 shrink-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] font-medium sm:min-w-0 ${tab === k ? "bg-surface2 text-accent" : "text-muted hover:text-fg"}`}><span className="relative"><I size={18} />{modified[k] && <span data-testid={`dot-${k}`} aria-label="modified" className="absolute -right-1.5 -top-1 h-2 w-2 rounded-full bg-accent" />}</span>{l}</button>
             ))}
             <button onClick={() => setTab("transcript")} aria-pressed={tab === "transcript"} data-testid="tab-transcript" className={`flex min-h-11 min-w-16 shrink-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] font-medium sm:hidden ${tab === "transcript" ? "bg-surface2 text-accent" : "text-muted"}`}><FileText size={18} />Transcript</button>
           </nav>
-          <div className="order-3 w-full shrink-0 border-line bg-surface sm:order-2 sm:w-72 sm:overflow-y-auto sm:border-r" data-testid="panel">
-            {phone && tab === "transcript" ? <div className="h-[60vh]">{transcript}</div> : ready && Panel && <Panel />}
+          <div className="order-3 w-full shrink-0 border-line bg-surface sm:order-2 sm:w-72 sm:overflow-y-auto sm:border-r" data-testid="panel" onKeyDown={(e) => { if (tab !== "transcript") sectionShortcut(e, tab as import("@/lib/sections").SectionKey); }}>
+            {phone && tab === "transcript" ? <div className="h-[60vh]">{transcript}</div> : ready && Panel && <><SectionBar sec={tab as import("@/lib/sections").SectionKey} /><Panel /></>}
           </div>
           <div className="sticky top-0 z-20 order-1 flex h-[55vh] min-w-0 shrink-0 flex-col bg-bg sm:static sm:order-3 sm:h-auto sm:flex-1 sm:shrink">
             <div className="min-h-0 flex-1 p-2 sm:p-4">{ready && <Preview pid={clip.project_id} clipId={id} allWords={words} assets={data.assets} />}</div>

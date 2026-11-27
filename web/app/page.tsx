@@ -8,8 +8,9 @@ import { ProjectGrid } from "@/components/ProjectGrid";
 import Link from "next/link";
 import { useSetupLoaded } from "@/components/SetupBits";
 import { canon } from "@/lib/providers";
-import { ProviderToggle } from "@/components/ProviderToggle";
-import type { Health, NewProjectBody, ProviderId } from "@/lib/types";
+import { ProviderPicker } from "@/components/ProviderPicker";
+import { usable, useProviderStore } from "@/lib/providerStore";
+import type { NewProjectBody, ProviderId } from "@/lib/types";
 
 const LENGTHS: { v: NewProjectBody["clip_length"]; l: string }[] = [
   { v: "auto", l: "Auto" }, { v: "15-30", l: "15-30s" }, { v: "30-60", l: "30-60s" }, { v: "60-90", l: "60-90s" },
@@ -26,16 +27,16 @@ export default function Home() {
   const [picked, setProvider] = useState<ProviderId | null>(null);
   const [defProvider, setDef] = useState<ProviderId>("claude");
   const provider = picked ?? defProvider;
-  const [ollamaModel, setOllamaModel] = useState("");
-  const [health, setHealth] = useState<Health | null>(null);
   const [busy, setBusy] = useState(false);
   const { setup, tasks } = useSetupLoaded();
   const pullsDone = tasks.filter((t) => t.status === "done").length;
-  useEffect(() => { if (pullsDone) api.health().then(setHealth).catch(() => {}); }, [pullsDone]);
-  const notReady = !!setup && !setup.ready_providers.some((r) => canon(r) === canon(provider));
+  const refreshProviders = useProviderStore((x) => x.refresh);
+  useEffect(() => { if (pullsDone) void refreshProviders(); }, [pullsDone, refreshProviders]);
+  const provState = useProviderStore((x) => x.providers?.find((p) => p.id === canon(provider)));
+  const notReady = !!provState && !usable(provState);
   const blocked = !!setup && (!setup.can_start || notReady);
 
-  useEffect(() => { api.health().then(setHealth).catch(() => setHealth(null)); api.settings().then((st) => { setDef(st.ai_provider); setOllamaModel(st.ollama_model); }).catch(() => {}); }, []);
+  useEffect(() => { api.settings().then((st) => setDef(st.ai_provider)).catch(() => {}); }, []);
 
 
   async function submit(e: React.FormEvent) {
@@ -88,7 +89,7 @@ export default function Home() {
         </div>
         <div className="mt-5">
           <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">AI provider</h3>
-          <ProviderToggle value={provider} onChange={setProvider} health={health} ollamaModel={ollamaModel} />
+          <ProviderPicker value={provider} onChange={setProvider} />
         </div>
       </form>
 

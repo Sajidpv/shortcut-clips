@@ -66,13 +66,15 @@ function Chips({ label, items, max, onChange, prefix = "" }: { label: string; it
 
 const TONES: SeoTone[] = ["neutral", "hype", "funny", "educational"];
 
-export function SeoEditor({ seo, onChange, onRegenerate, regenerating, onPickTitle }: { seo: Seo; onChange: (s: Seo) => void; onRegenerate: (tone: SeoTone) => void; regenerating: boolean; onPickTitle: (i: number) => void }) {
+export function SeoEditor({ seo, onChange, onRegenerate, regenerating, onPickTitle, providers = [] }: { seo: Seo; onChange: (s: Seo) => void; onRegenerate: (tone: SeoTone, provider?: string) => void; providers?: { id: string; label: string }[]; regenerating: boolean; onPickTitle: (i: number) => void }) {
   const [tone, setTone] = useState<SeoTone>("neutral");
+  const [prov, setProv] = useState("");
   return (
     <div className="space-y-5 p-4">
       <div className="flex flex-wrap items-center gap-2">
+        {providers.length > 0 && <select aria-label="Provider" data-testid="seo-provider" value={prov} onChange={(e) => setProv(e.target.value)} className={`${inputCls} !w-auto min-w-0 flex-1`}><option value="">Provider: default</option>{providers.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</select>}
         <select aria-label="Tone" value={tone} onChange={(e) => setTone(e.target.value as SeoTone)} className={`${inputCls} !w-auto min-w-0 flex-1`}>{TONES.map((t) => <option key={t} value={t}>Tone: {t}</option>)}</select>
-        <Button size="sm" className="shrink-0" onClick={() => onRegenerate(tone)} disabled={regenerating} data-testid="seo-regen">{regenerating ? <Spinner className="!h-3.5 !w-3.5" /> : <RefreshCw size={14} />} Regenerate</Button>
+        <Button size="sm" className="shrink-0" onClick={() => onRegenerate(tone, prov || undefined)} disabled={regenerating} data-testid="seo-regen">{regenerating ? <Spinner className="!h-3.5 !w-3.5" /> : <RefreshCw size={14} />} Regenerate</Button>
       </div>
 
       <div role="radiogroup" aria-label="Title options" className="space-y-2">

@@ -27,6 +27,7 @@ from .spec import deep_merge, get_template, load_templates
 async def lifespan(app):
     db.init()
     jobs.repair_clip_titles()
+    jobs.backfill_originals()
     assets.ensure_bundled_music()
     jobs.start()
     yield
@@ -182,7 +183,8 @@ def project_json(p):
     return {"id": p["id"], "youtube_url": p["youtube_url"], "title": p["title"], "thumbnail_url": p["thumbnail_url"],
             "duration_s": p["duration_s"], "status": p["status"], "step": p["step"], "progress": p["progress"],
             "error": p["error"], "error_code": p.get("error_code", ""), "created_at": p["created_at"], "clip_count": n,
-            "tasks": json.loads(p.get("tasks") or "[]"), **_timing(p)}
+            "tasks": json.loads(p.get("tasks") or "[]"), "ai_provider": p.get("ai_provider", ""),
+            "ai_model": p.get("ai_model", ""), **_timing(p)}
 
 
 def get_project(pid):
@@ -282,6 +284,32 @@ def retry_project(pid: str, body: dict | None = None):
     return project_json(get_project(pid))
 
 
+@app.post("/projects/{pid}/repick")
+def repick_project(pid: str, body: dict):
+    p = get_project(pid)
+    if p["status"] not in ("error", "cancelled", "ready"):
+        err(409, "Project is still running.")
+    prov = providers_mod.canon(body.get("ai_provider"))
+    if not prov:
+        err(400, "ai_provider is required.")
+    check_provider(prov)
+    o = json.loads(p["options"])
+    o["ai_provider"] = prov
+    if body.get("clip_length") is not None:
+        if body["clip_length"] not in ("15-30", "30-60", "60-90", "auto"):
+            err(400, "clip_length must be 15-30, 30-60, 60-90 or auto.")
+        o["clip_length"] = body["clip_length"]
+    if body.get("max_clips") is not None:
+        mc = body["max_clips"]
+        if not isinstance(mc, int) or not 1 <= mc <= 20:
+            err(400, "max_clips must be between 1 and 20.")
+        o["max_clips"] = mc
+    db.update("projects", pid, options=o, status="queued", step="Queued", progress=0, error="", error_code="",
+              cancel=0, tasks=[])
+    jobs.project_q.put(pid)
+    return project_json(get_project(pid))
+
+
 @app.delete("/projects/{pid}")
 def delete_project(pid: str):
     get_project(pid)
@@ -318,7 +346,8 @@ def clip_json(c, with_spec=False):
     out = {"id": c["id"], "project_id": c["project_id"], "start_s": c["start_s"], "end_s": c["end_s"],
            "title": c["title"], "hook": c["hook"], "score": c["score"], "reason": c["reason"],
            "hashtags": json.loads(c["hashtags"] or "[]"), "description": c["description"],
-           "thumbnail_url": c["thumbnail_url"], "seo": json.loads(c.get("seo") or "{}") or None}
+           "thumbnail_url": c["thumbnail_url"], "seo": json.loads(c.get("seo") or "{}") or None,
+           "original": json.loads(c.get("original") or "{}") or None}
     if with_spec:
         out["edit_spec"] = jobs.merged_spec(c)
     return out
@@ -335,6 +364,12 @@ def get_clip(cid):
 def project_clips(pid: str):
     get_project(pid)
     return [clip_json(c) for c in db.q("SELECT * FROM clips WHERE project_id=? ORDER BY score DESC", (pid,))]
+
+
+@app.get("/defaults")
+def defaults(clip_id: str | None = None):
+    """Default edit_spec for a clip (app defaults + template + default brand kit): what 'reset' means."""
+    return jobs.default_spec(get_clip(clip_id) if clip_id else None)
 
 
 @app.get("/clips/{cid}")
@@ -427,6 +462,9 @@ def regenerate_seo(cid: str, body: dict | None = None):
     if tone not in ("neutral", "hype", "funny", "educational"):
         err(400, "tone must be neutral, hype, funny or educational.")
     cfg = settings.get_settings()
+    prov = providers_mod.canon(body.get("ai_provider")) or cfg["ai_provider"]
+    if body.get("ai_provider"):
+        check_provider(prov)
     tf = paths.DATA / "projects" / c["project_id"] / "transcript.json"
     text = ""
     if tf.exists():
@@ -434,7 +472,7 @@ def regenerate_seo(cid: str, body: dict | None = None):
         text = " ".join(w["w"] for w in ws)
     old = json.loads(c.get("seo") or "{}")
     try:
-        new = pick.regenerate_seo(c["title"], c["hook"], text, tone, body.get("language"), cfg["ai_provider"], cfg,
+        new = pick.regenerate_seo(c["title"], c["hook"], text, tone, body.get("language"), prov, cfg,
                                   settings.anthropic_key(), settings.ollama_url(),
                                   project_title=(db.one("SELECT title FROM projects WHERE id=?", (c["project_id"],)) or {}).get("title", ""),
                                   video_meta=json.loads((db.one("SELECT meta FROM projects WHERE id=?", (c["project_id"],)) or {}).get("meta") or "{}"))
@@ -468,6 +506,7 @@ def duplicate_clip(cid: str):
     db.insert("clips", id=nid, project_id=c["project_id"], start_s=c["start_s"], end_s=c["end_s"],
               title=c["title"] + " (copy)", hook=c["hook"], score=c["score"], reason=c["reason"],
               hashtags=c["hashtags"], description=c["description"], thumbnail_url="", seo=c.get("seo") or "{}",
+              original=c.get("original") or "{}",
               edit_spec=c["edit_spec"], created_at=db.now())
     src = paths.DATA / "thumbs" / f"{cid}.jpg"
     if src.exists():
@@ -478,7 +517,11 @@ def duplicate_clip(cid: str):
 
 # ------------------------------------------------------------------ renders
 def render_json(r):
-    c = db.one("SELECT * FROM clips WHERE id=?", (r["clip_id"],)) or {}
+    c = db.one("SELECT * FROM clips WHERE id=?", (r["clip_id"],))
+    if not c:  # clip was replaced by a re-pick: fall back to the snapshot taken at that time
+        snap = json.loads(r.get("snapshot") or "{}")
+        c = {"title": snap.get("title", ""), "hashtags": json.dumps(snap.get("hashtags", [])),
+             "description": snap.get("description", ""), "thumbnail_url": "", "seo": json.dumps(snap.get("seo") or {})}
     return {"id": r["id"], "clip_id": r["clip_id"], "status": r["status"], "progress": r["progress"],
             "output_url": r["output_url"], "srt_url": r["srt_url"], "error": r["error"],
             "created_at": r["created_at"], "clip_title": c.get("title", ""),
@@ -780,3 +823,41 @@ def setup_provider_test(provider: str, body: dict | None = None):
 @app.post("/setup/claude/test")
 def setup_claude_test(body: dict | None = None):
     return setup_mgr.claude_test((body or {}).get("api_key"))
+
+
+# ------------------------------------------------------------------ providers (Round 6)
+from . import providers_api  # noqa: E402
+
+
+def _prov(pid):
+    if pid not in providers_mod.ALL:
+        err(404, "Unknown provider.")
+    return pid
+
+
+@app.get("/providers")
+def providers_list():
+    return providers_api.list_all()
+
+
+@app.get("/providers/{pid}")
+def providers_get(pid: str):
+    return providers_api.detail(_prov(pid))
+
+
+@app.put("/providers/{pid}")
+def providers_put(pid: str, body: dict):
+    return providers_api.save_config(_prov(pid), body)
+
+
+@app.delete("/providers/{pid}/key")
+def providers_delete_key(pid: str):
+    try:
+        return providers_api.delete_key(_prov(pid))
+    except ValueError as e:
+        err(400, str(e))
+
+
+@app.post("/providers/{pid}/test")
+def providers_test(pid: str, body: dict | None = None):
+    return providers_api.run_test(_prov(pid), (body or {}).get("api_key"))

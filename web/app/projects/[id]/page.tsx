@@ -7,6 +7,8 @@ import { useSmoothed } from "@/lib/useSmoothed";
 import { confirmAction } from "@/components/Confirm";
 import { plural } from "@/lib/format";
 import { api, mediaUrl, watchProject } from "@/lib/api";
+import { Chip } from "@/components/ui";
+import { RepickMenu } from "@/components/RepickMenu";
 import { Button, Empty, ErrorBox, inputCls, Progress, Spinner, Thumb, toast, useAsync } from "@/components/ui";
 import { ClipCard } from "@/components/ClipCard";
 import { providerMeta, canon, PROVIDERS } from "@/lib/providers";
@@ -29,7 +31,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
 
   if (err) return <div className="p-10"><ErrorBox message={err} /></div>;
   if (!project) return <div className="p-10"><div className="skeleton h-40 max-w-3xl rounded-xl" /></div>;
-  if (project.status === "ready") return <Suggestions project={project} />;
+  if (project.status === "ready") return <Suggestions project={project} onRepick={(p) => { setProject(p); setGen((g) => g + 1); }} />;
   return <Processing project={project} onChange={(p) => { setProject(p); setGen((g) => g + 1); }} />;
 }
 
@@ -147,7 +149,7 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
   );
 }
 
-function Suggestions({ project }: { project: Project }) {
+function Suggestions({ project, onRepick }: { project: Project; onRepick: (p: Project) => void }) {
   const router = useRouter();
   const clips = useAsync(() => api.clips(project.id), [project.id]);
   const templates = useAsync(() => api.templates());
@@ -173,7 +175,9 @@ function Suggestions({ project }: { project: Project }) {
     <div className="p-4 pb-40 sm:p-6 sm:pb-28 md:p-10 md:pb-28">
       <div className="mb-6 flex items-center gap-4">
         <Thumb src={mediaUrl(project.thumbnail_url)} className="hidden aspect-video w-32 rounded-lg sm:block" />
-        <div className="min-w-0 flex-1"><h1 className="truncate text-2xl font-bold">{project.title}</h1><p className="text-sm text-muted">{plural(list.length, "clip")} ranked by score. Click a clip to edit.</p></div>
+        <div className="min-w-0 flex-1"><h1 className="truncate text-2xl font-bold">{project.title}</h1><p className="text-sm text-muted">{plural(list.length, "clip")} ranked by score. Click a clip to edit.</p>
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="picked-by">Clips picked by: <Chip>{project.ai_provider ? `${providerMeta(project.ai_provider).label}${project.ai_model ? ` · ${project.ai_model}` : ""}` : "unknown"}</Chip></p></div>
+        <RepickMenu project={project} count={list.length} onRepick={onRepick} />
         {list.length > 0 && <Button onClick={() => setSel(sel.size === list.length ? new Set() : new Set(list.map((c) => c.id)))}>{sel.size === list.length ? "Clear selection" : "Select all"}</Button>}
       </div>
       {clips.loading && <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">{[0, 1, 2, 3, 4].map((i) => <div key={i} className="skeleton aspect-[9/20] rounded-xl" />)}</div>}

@@ -1,17 +1,27 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Check, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { Button, Chip, ErrorBox, Field, inputCls, PageHeader, Spinner, toast, useAsync } from "@/components/ui";
 import { TaskButton, useSetupLoaded } from "@/components/SetupBits";
-import { confirmAction, resetConfirmations } from "@/components/Confirm";
-import { canon, providerMeta } from "@/lib/providers";
-import { ProviderToggle } from "@/components/ProviderToggle";
-import type { Settings } from "@/lib/types";
+import { resetConfirmations } from "@/components/Confirm";
+import { ProviderGrid, testLine, tone, useProviders } from "@/components/ProviderCards";
+import { ProviderPanel } from "@/components/ProviderPanel";
+import { canon, PROVIDERS } from "@/lib/providers";
+import { STATUS_LABEL, useProviderStore } from "@/lib/providerStore";
+import type { ProviderId, Settings } from "@/lib/types";
 
 const WHISPER = ["tiny", "base", "small", "medium", "large-v3"];
 
 export default function SettingsPage() {
+  return <Suspense fallback={<div className="p-10"><Spinner /></div>}><SettingsInner /></Suspense>;
+}
+
+function SettingsInner() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const { providers, loaded, error, defaultId, refresh } = useProviders();
   const s = useAsync(() => api.settings());
   const health = useAsync(() => api.health());
   const tpls = useAsync(() => api.templates());
@@ -19,56 +29,51 @@ export default function SettingsPage() {
   const whisper = useAsync(() => api.whisperModels());
   const setupTasks = useSetupLoaded().tasks;
   const wDone = setupTasks.filter((t) => t.kind === "whisper_download" && t.status === "done").length;
-  const [testing, setTesting] = useState(false);
   useEffect(() => { if (wDone) whisper.reload(); }, [wDone]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const q = params.get("provider");
+  const [picked, setPicked] = useState<ProviderId | null>(null);
+  const selected: ProviderId = picked ?? (q && PROVIDERS.some((p) => p.id === canon(q as ProviderId)) ? canon(q as ProviderId) : (defaultId ?? "basic"));
+  const sel = providers?.find((p) => p.id === selected);
+
   const [edit, setEdit] = useState<Partial<Settings>>({});
   const form: Settings | null = s.data ? { ...s.data, ...edit } : null;
-  const [key, setKey] = useState("");
   const [saving, setSaving] = useState(false);
+  const set = (p: Partial<Settings>) => setEdit((f) => ({ ...f, ...p }));
 
-  async function save() {
+  function choose(id: ProviderId) { setPicked(id); router.replace(`/settings?provider=${id}`, { scroll: false }); }
+  async function makeDefault(id: ProviderId) {
+    try { await api.saveSettings({ ai_provider: id }); s.reload(); await refresh(); toast("Default provider updated"); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
+  }
+  async function saveGeneral() {
     if (!form) return;
-    if (s.data && canon(form.ai_provider) !== canon(s.data.ai_provider) && !(await confirmAction({ title: "Change the default AI provider?", body: `New projects will use ${providerMeta(form.ai_provider).label}.`, confirmLabel: "Change", skipKey: "provider_default" }))) return;
     setSaving(true);
     try {
-      const body: Partial<Settings> = { ai_provider: form.ai_provider, claude_model: form.claude_model, openai_model: form.openai_model, gemini_model: form.gemini_model, ollama_model: form.ollama_model, whisper_model: form.whisper_model, default_template: form.default_template, default_brand_kit_id: form.default_brand_kit_id };
-      if (key) body.anthropic_api_key = key;
-      const r = await api.saveSettings(body);
-      s.set(r); setEdit({}); setKey(""); toast("Settings saved"); health.reload();
+      const r = await api.saveSettings({ whisper_model: form.whisper_model, default_template: form.default_template, default_brand_kit_id: form.default_brand_kit_id });
+      s.set(r); setEdit({}); toast("Settings saved");
     } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
     setSaving(false);
   }
-  const set = (p: Partial<Settings>) => setEdit((f) => ({ ...f, ...p }));
   const H = health.data;
-  const row = (label: string, ok: boolean | undefined, extra?: string) => (
-    <li className="flex items-center justify-between py-2 text-sm"><span>{label}</span><span className={`flex items-center gap-1.5 ${ok ? "text-ok" : "text-danger"}`}>{ok ? <Check size={14} /> : <X size={14} />}{ok ? "OK" : "Not available"}{extra && <span className="text-muted"> {extra}</span>}</span></li>
-  );
+  const testing = useProviderStore((x) => x.testing);
+
   return (
     <div className="mx-auto grid max-w-5xl gap-8 p-4 sm:p-6 md:p-10 lg:grid-cols-[1fr_300px]">
       <div className="lg:col-span-2"><PageHeader title="Settings" /></div>
-      <div className="space-y-5">
+      <div className="min-w-0 space-y-6">
+        <section className="space-y-4" aria-labelledby="ai-h">
+          <h2 id="ai-h" className="text-lg font-semibold">AI provider</h2>
+          {error && <ErrorBox message={error} onRetry={() => void refresh()} />}
+          {!loaded && <div className="skeleton h-40 rounded-xl" />}
+          {providers && <ProviderGrid providers={providers} selected={selected} onSelect={choose} defaultId={defaultId} />}
+          {sel && <ProviderPanel key={sel.id} p={sel} isDefault={!!defaultId && canon(defaultId) === sel.id} onDefault={() => void makeDefault(sel.id)} />}
+        </section>
+
         {s.error && <ErrorBox message={s.error} onRetry={s.reload} />}
-        {s.loading && <div className="skeleton h-80 rounded-xl" />}
+        {s.loading && <div className="skeleton h-60 rounded-xl" />}
         {form && (
-          <form onSubmit={(e) => { e.preventDefault(); save(); }} className="space-y-5 rounded-2xl border border-line bg-surface p-5">
-            <div><h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">AI provider</h3><ProviderToggle value={form.ai_provider} onChange={(p) => set({ ai_provider: p })} health={health.data} ollamaModel={form.ollama_model} /></div>
-            <Field label="OpenAI model"><input className={inputCls} value={form.openai_model || ""} placeholder="gpt-4.1-mini" onChange={(e) => set({ openai_model: e.target.value })} /></Field>
-            <Field label="Gemini model"><input className={inputCls} value={form.gemini_model || ""} placeholder="gemini-2.5-flash" onChange={(e) => set({ gemini_model: e.target.value })} /></Field>
-            <Field label="Claude model"><input className={inputCls} value={form.claude_model} onChange={(e) => set({ claude_model: e.target.value })} /></Field>
-            <Field label="Ollama model" hint={health.data?.ollama_up === false ? "Ollama is not running." : health.data && health.data.ollama_model_ready === false ? "This model is not downloaded yet." : undefined}>
-              <div className="space-y-2">
-                {(health.data?.ollama_models?.length ?? 0) > 0 && (
-                  <select aria-label="Installed Ollama models" className={inputCls} value={health.data!.ollama_models!.includes(form.ollama_model) ? form.ollama_model : "__custom"} onChange={(e) => e.target.value !== "__custom" && set({ ollama_model: e.target.value })}>
-                    {health.data!.ollama_models!.map((m) => <option key={m} value={m}>{m}</option>)}<option value="__custom">Custom...</option>
-                  </select>
-                )}
-                {(!health.data?.ollama_models?.length || !health.data.ollama_models.includes(form.ollama_model)) && <input className={inputCls} aria-label="Ollama model name" placeholder="e.g. qwen2.5:7b" value={form.ollama_model} onChange={(e) => set({ ollama_model: e.target.value })} />}
-              </div>
-            </Field>
-            <Field label="Anthropic API key" hint="Stored in the local .env file. It is never shown again.">
-              <div className="flex items-center gap-2"><input type="password" autoComplete="off" className={inputCls} value={key} onChange={(e) => setKey(e.target.value)} placeholder={form.anthropic_key_set ? "Enter a new key to replace" : "sk-ant-..."} aria-label="Anthropic API key" />{form.anthropic_key_set ? <Chip tone="ok">set</Chip> : <Chip tone="warn">not set</Chip>}
-                <Button type="button" size="sm" variant={key ? "primary" : "outline"} disabled={testing || !key} onClick={async () => { setTesting(true); try { const r = await api.claudeTest(key || undefined); if (r.ok) { toast("Claude key works and is saved"); setKey(""); s.reload(); health.reload(); } else toast(r.error || "Key rejected", { kind: "error" }); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } setTesting(false); }}>{testing ? <Spinner className="!h-3.5 !w-3.5" /> : null} Test &amp; save</Button></div>
-            </Field>
+          <form onSubmit={(e) => { e.preventDefault(); void saveGeneral(); }} className="space-y-5 rounded-2xl border border-line bg-surface p-4 sm:p-5">
+            <h2 className="text-lg font-semibold">General</h2>
             <Field label="Whisper model">
               <select className={inputCls} value={form.whisper_model} onChange={(e) => set({ whisper_model: e.target.value })}>{WHISPER.map((w) => { const wm = whisper.data?.find((x) => x.name === w); return <option key={w} value={w}>{w}{wm ? (wm.downloaded ? " ✓ downloaded" : " (not downloaded)") : ""}</option>; })}</select>
               {(() => { const wm = whisper.data?.find((x) => x.name === form.whisper_model); return wm && !wm.downloaded ? <div className="mt-2"><TaskButton kind="whisper_download" model={wm.name} engine={wm.engine} label={`Download ${wm.name} (${wm.size_mb} MB)`} testId="whisper-dl" /></div> : null; })()}
@@ -80,13 +85,31 @@ export default function SettingsPage() {
           </form>
         )}
       </div>
-      <aside className="h-fit rounded-2xl border border-line bg-surface p-5">
+
+      <aside className="h-fit rounded-2xl border border-line bg-surface p-4 sm:p-5" data-testid="health-card">
         <h2 className="mb-2 font-semibold">Health</h2>
         {health.loading && <Spinner />}
         {health.error && <ErrorBox message={health.error} onRetry={health.reload} />}
-        {H && <ul className="divide-y divide-line">{row("Worker", H.ok)}{row("ffmpeg", !!H.ffmpeg)}{row("Ollama", H.ollama_up)}{row("Anthropic key", H.anthropic_key_set)}<li className="py-2 text-sm text-muted">Whisper models: {H.whisper_models.join(", ") || "none downloaded"}</li></ul>}
-        <Button size="sm" className="mt-3" onClick={health.reload}>Re-check</Button>
+        {H && (
+          <ul className="divide-y divide-line text-sm">
+            <HRow label="Worker" ok={H.ok} />
+            <HRow label="ffmpeg" ok={!!H.ffmpeg} />
+            {providers?.map((p) => (
+              <li key={p.id} className="flex items-center justify-between gap-2 py-2" data-testid={`health-${p.id}`}>
+                <span className="min-w-0 truncate">{p.label}</span>
+                <span className="shrink-0"><Chip tone={tone(p.status)}>{testing[p.id] ? "Testing" : STATUS_LABEL[p.status]}</Chip></span>
+              </li>
+            ))}
+            <li className="py-2 text-muted">Whisper models: {H.whisper_models.join(", ") || "none downloaded"}</li>
+          </ul>
+        )}
+        {providers && providers.some((p) => p.last_test) && <p className="mt-2 text-xs text-muted">{providers.filter((p) => p.last_test).map((p) => `${p.label}: ${testLine(p.last_test)}`).join(" · ")}</p>}
+        <Button size="sm" className="mt-3" onClick={() => { health.reload(); void refresh(); }}>Re-check</Button>
       </aside>
     </div>
   );
+}
+
+function HRow({ label, ok }: { label: string; ok: boolean }) {
+  return <li className="flex items-center justify-between py-2"><span>{label}</span><span className={`flex items-center gap-1.5 ${ok ? "text-ok" : "text-danger"}`}>{ok ? <Check size={14} /> : <X size={14} />}{ok ? "OK" : "Not available"}</span></li>;
 }

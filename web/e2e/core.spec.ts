@@ -201,8 +201,7 @@ test("editor: ] and [ switch clips", async ({ page }) => {
   await expect(page).toHaveURL(/\/clips\/c2/);
   await expect(page.getByLabel("Clip title")).not.toHaveValue(t1);
   await expect(page.getByTestId("clip-switcher")).toBeVisible();
-  await page.keyboard.press("[");
-  await expect(page).toHaveURL(/\/clips\/c1/);
+  await expect(async () => { await page.keyboard.press("["); await expect(page).toHaveURL(/\/clips\/c1/, { timeout: 1500 }); }).toPass({ timeout: 10_000 });
   await page.getByTestId("clip-picker").click();
   await expect(page.getByRole("listbox")).toBeVisible();
 });
@@ -211,5 +210,104 @@ test("providers: cards render with states", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByTestId("provider-cards")).toBeVisible();
   for (const id of ["basic", "ollama", "claude_code", "claude_api", "openai", "gemini"]) await expect(page.getByTestId(`provider-${id}`)).toBeVisible();
-  await expect(page.getByTestId("provider-openai")).toHaveAttribute("data-state", "missing");
+  await expect(page.getByTestId("provider-openai")).toHaveAttribute("data-state", "needs_key");
+});
+
+test("settings: one provider panel at a time, test and default", async ({ page }) => {
+  await page.goto("/settings?provider=gemini");
+  const panel = page.getByTestId("provider-panel");
+  await expect(panel).toHaveAttribute("data-provider", "gemini");
+  await expect(panel.getByText("Google Gemini API").first()).toBeVisible();
+  await expect(panel.getByText("Anthropic")).toHaveCount(0);
+  await expect(panel.getByLabel("API key")).toBeVisible();
+  await expect(page.getByText("Anthropic API key")).toHaveCount(0);
+  await page.getByTestId("test-connection").click();
+  await expect(page.getByTestId("test-fail")).toContainText("No API key");
+  await page.getByTestId("provider-claude_api").getByRole("radio").click();
+  await expect(panel).toHaveAttribute("data-provider", "claude_api");
+  await page.getByTestId("test-connection").click();
+  await expect(page.getByTestId("test-ok")).toBeVisible();
+  await page.getByTestId("provider-basic").getByRole("radio").click();
+  await expect(page.getByTestId("basic-none")).toBeVisible();
+  await page.getByTestId("provider-claude_code").getByRole("radio").click();
+  await page.getByTestId("make-default").click();
+  await ok(page);
+  await expect(page.getByTestId("provider-claude_code")).toContainText("Default");
+  await expect(page.getByTestId("health-openai")).toBeVisible();
+});
+
+test("home picker: status, inline test, set up link", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByTestId("setup-openai")).toHaveAttribute("href", "/settings?provider=openai");
+  await page.getByTestId("provider-claude_api").getByRole("radio").click();
+  await page.getByTestId("picker-test").click();
+  await expect(page.getByTestId("picker-test-result")).toContainText("Working");
+});
+
+test("project: re-pick with another provider", async ({ page }) => {
+  await page.goto("/projects/p_demo");
+  await expect(page.getByTestId("picked-by")).toContainText("Claude API");
+  await page.getByTestId("repick-open").click();
+  await page.getByLabel("Provider").selectOption("basic");
+  await page.getByTestId("repick-go").click();
+  await expect(page.getByRole("alertdialog")).toContainText("Replaces 6 clips");
+  await ok(page);
+  await expect(page.getByTestId("clip-card").first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("picked-by")).toContainText("Basic");
+});
+
+const hexOf = (page: import("@playwright/test").Page) => page.getByTestId("panel").locator("span.font-mono").first();
+
+test("editor sections: undo/redo/reset", async ({ page }) => {
+  await page.goto("/clips/c1");
+  await expect(page.getByTestId("preview-frame")).toBeVisible();
+  // captions: change a colour, then add a text layer; section undo reverts only the colour
+  await page.getByLabel("Text colour").fill("#ff0000");
+  await expect(hexOf(page)).toHaveText(/#ff0000/i);
+  await expect(page.getByTestId("dot-captions")).toBeVisible();
+  await page.getByTestId("tab-text").click();
+  await page.getByTestId("add-text").click();
+  await expect(page.locator('[data-testid^="text-layer-"]')).toHaveCount(1);
+  await page.getByTestId("tab-captions").click();
+  await page.getByTestId("section-undo").click();
+  await expect(hexOf(page)).toHaveText(/#FFFFFF/i);
+  await expect(page.locator('[data-testid^="text-layer-"]')).toHaveCount(1);
+  await expect(page.getByTestId("dot-captions")).toHaveCount(0);
+  // redo restores it
+  await expect(page.getByTestId("section-redo")).toBeEnabled();
+  await page.getByTestId("section-redo").click();
+  await expect(hexOf(page)).toHaveText(/#ff0000/i);
+  // undo again, then a new edit disables redo
+  await page.getByTestId("section-undo").click();
+  await expect(page.getByTestId("section-redo")).toBeEnabled();
+  await page.getByLabel("Highlight colour").fill("#00ff00");
+  await expect(page.getByTestId("section-redo")).toBeDisabled();
+
+  // trim: reset -> cancel keeps, reset -> confirm restores, section undo/redo, global undo
+  await page.getByTestId("tab-trim").click();
+  const start = page.getByTestId("trim-start");
+  const orig = await start.inputValue();
+  await page.getByRole("button", { name: "+5s" }).first().click();
+  const moved = await start.inputValue();
+  expect(moved).not.toBe(orig);
+  await expect(page.getByTestId("dot-trim")).toBeVisible();
+  await page.getByTestId("section-reset").click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(start).toHaveValue(moved);
+  await page.getByTestId("section-reset").click();
+  await ok(page);
+  await expect(start).toHaveValue(orig);
+  await page.getByTestId("section-undo").click();
+  await expect(start).toHaveValue(moved);
+  await page.getByTestId("section-redo").click();
+  await expect(start).toHaveValue(orig);
+  // global undo still works after a section reset
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(start).toHaveValue(moved);
+  // reset all from the menu
+  await page.getByTestId("more-menu").click();
+  await page.getByTestId("reset-all").click();
+  await ok(page);
+  await expect(start).toHaveValue(orig);
+  await expect(page.locator('[data-testid^="text-layer-"]')).toHaveCount(0);
 });

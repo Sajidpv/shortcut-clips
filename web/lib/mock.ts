@@ -1,5 +1,5 @@
 import { DEFAULT_SPEC, deepMerge } from "./editSpec";
-import type { ProviderId, SetupItem, SetupState, SetupTask, Asset, BrandKit, Clip, EditSpec, Health, NewProjectBody, Project, Render, Settings, Template, Transcript } from "./types";
+import type { ProviderState, ProviderTestResult, ProviderId, SetupItem, SetupState, SetupTask, Asset, BrandKit, Clip, EditSpec, Health, NewProjectBody, Project, Render, Settings, Template, Transcript } from "./types";
 
 const TEXT = `Most people think success comes from working harder. It does not. The real secret is deciding what to ignore. When I started my first company I said yes to everything. Every meeting, every request, every shiny idea. Within a year I was exhausted and the business was going nowhere. Then a mentor told me something that changed my mind completely. He said your focus is the most valuable asset you own. Guard it like money. So I made a list of the three things that actually moved the needle. Everything else got a polite no. Revenue doubled in six months. Here is the framework I used. First, write down every task you did last week. Second, circle the ones that produced a result you can measure. Third, delete or delegate everything else. It sounds simple and it is. The hard part is the discomfort of disappointing people. You will feel guilty. You will worry they will leave. Most of them never notice. The ones who do respect you more for having boundaries. Now let me tell you about the biggest mistake I made. I hired fast and fired slow. A bad hire costs ten times their salary in lost momentum. Today I run a tiny team of five and we ship more than companies with fifty. Culture is not free snacks or a ping pong table. Culture is what you tolerate. If you tolerate mediocre work you will get more of it. Raise the bar and people rise to meet it. Another lesson came from failure. Our biggest product launch flopped in front of ten thousand people. I wanted to hide for a month. Instead I published the numbers openly and asked for feedback. The response was incredible. Customers redesigned half the product with us in public. That flop became our best marketing story. Failure is only fatal when you refuse to learn from it. So what should you do tomorrow morning? Pick one thing. Just one. Do it before you check your phone. Momentum is built from small wins stacked every single day. Do not wait for motivation. Build a system that works when you are tired. Systems beat willpower every time. If this helped, share it with a friend who needs to hear it. And remember that the goal is not to be busy. The goal is to be effective, free, and proud of what you build.`;
 
@@ -54,7 +54,7 @@ function mkClips(pid: string): Clip[] {
       id: `c${i + 1}`, project_id: pid, start_s: start, end_s: +(start + Math.min(span - 1, 28)).toFixed(1),
       title, hook, score, reason: "Strong opening claim, clear payoff within the clip and a quotable closing line that invites sharing.",
       hashtags: ["#mindset", "#business", "#focus", "#productivity"],
-      description: `${title}. ${hook} Follow for more practical founder lessons.`, thumbnail_url: null, seo: mockSeo(title),
+      description: `${title}. ${hook} Follow for more practical founder lessons.`, thumbnail_url: null, seo: mockSeo(title), original: { start_s: start, end_s: +(start + Math.min(span - 1, 28)).toFixed(1), title, hook, seo: mockSeo(title) },
     };
   });
 }
@@ -80,7 +80,7 @@ function seed(): DB {
   const clips = mkClips(pid);
   const db: DB = {
     projects: [
-      { id: pid, youtube_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "How I Built a 7-Figure Company With 5 People", thumbnail_url: null, duration_s: 1260, status: "ready", step: null, progress: 1, error: null, created_at: Math.floor(Date.now() / 1000) - 3600, clip_count: clips.length },
+      { id: pid, youtube_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "How I Built a 7-Figure Company With 5 People", ai_provider: "claude_api", ai_model: "claude-sonnet-5-5", thumbnail_url: null, duration_s: 1260, status: "ready", step: null, progress: 1, error: null, created_at: Math.floor(Date.now() / 1000) - 3600, clip_count: clips.length },
       { id: "p_err", youtube_url: "https://www.youtube.com/watch?v=abc123def45", title: "A 36 minute podcast episode", thumbnail_url: null, duration_s: 2160, status: "error", step: "analyzing", progress: 0.9, error: "Ollama model qwen2.5:7b is not downloaded. Run: ollama pull qwen2.5:7b", error_code: "provider_failed", created_at: Math.floor(Date.now() / 1000) - 600, clip_count: 0 },
     ],
     clips: {}, renders: [
@@ -187,6 +187,38 @@ function mockSetup(d: DB): SetupState {
   if (d.settings.anthropic_key_set) ready.push("claude_api");
   if (os === "ok") ready.push("ollama");
   return { items, ready_providers: ready, can_start: true };
+}
+
+// ---- provider state (Round 6)
+interface MProv { keys: Record<string, boolean>; models: Record<string, string>; tests: Record<string, ProviderTestResult> }
+const PKEY = "sc_mock_providers_v1";
+let mprov: MProv | null = null;
+function mp(): MProv {
+  if (mprov) return mprov;
+  try { const s = localStorage.getItem(PKEY); if (s) { mprov = JSON.parse(s); return mprov!; } } catch {}
+  mprov = { keys: { claude_api: true }, models: {}, tests: {} };
+  return mprov;
+}
+const psave = () => { try { localStorage.setItem(PKEY, JSON.stringify(mprov)); } catch {} };
+const SUGGEST: Record<string, string[]> = { claude_api: ["claude-sonnet-5-5", "claude-opus-4-5", "claude-haiku-4-5"], claude_code: ["sonnet", "opus"], openai: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"], gemini: ["gemini-2.5-flash", "gemini-2.5-pro"] };
+const DEFMODEL: Record<string, string> = { claude_api: "claude-sonnet-5-5", claude_code: "sonnet", openai: "gpt-4.1-mini", gemini: "gemini-2.5-flash", ollama: "qwen2.5:7b" };
+function mockProviders(d: DB): ProviderState[] {
+  const m = mp(), os = ollamaState(d);
+  const meta: [ProviderState["id"], string, string, boolean][] = [
+    ["basic", "Basic (no AI)", "Instant, rule-based picks. No setup.", false], ["ollama", "Local (Ollama)", "Runs on this Mac. Free, private.", false],
+    ["claude_code", "Claude (your Claude plan)", "Uses your Claude plan via the Claude Code login. No API key.", false], ["claude_api", "Claude API", "Paid API key from Anthropic.", true],
+    ["openai", "ChatGPT / OpenAI API", "Paid API key. A ChatGPT Plus plan does not include API access.", true], ["gemini", "Google Gemini API", "Free tier available with a key from Google AI Studio.", true],
+  ];
+  return meta.map(([id, label, note, needs_key]) => {
+    const key_set = id === "claude_api" ? d.settings.anthropic_key_set || !!m.keys[id] : !!m.keys[id];
+    const last = m.tests[id] ?? null;
+    let status: ProviderState["status"] = "ready";
+    if (id === "ollama") status = os === "ok" ? "ready" : os === "downloading" ? "model_missing" : (os as ProviderState["status"]);
+    else if (needs_key && !key_set) status = "needs_key";
+    else if (last && !last.ok) status = "error";
+    else if (id !== "basic" && !last) status = "untested";
+    return { id, label, note, status, detail: last && !last.ok ? last.error : null, needs_key, key_set, model: id === "basic" ? null : id === "ollama" ? d.settings.ollama_model : m.models[id] || DEFMODEL[id], models_suggested: SUGGEST[id], installed_models: id === "ollama" ? ms().installed : undefined, version: id === "claude_code" ? "2.0.1" : undefined, last_test: last };
+  });
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -297,6 +329,31 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
       d.assets.push(a); save(); return a;
     }
     const k = q.get("kind"); return d.assets.filter((a) => !k || a.kind === k);
+  }
+  if (p === "/defaults") { const c = clipOf(d, q.get("clip_id") || ""); const o = (c as unknown as { original?: { start_s: number; end_s: number; hook: string } }).original; return deepMerge(DEFAULT_SPEC, { start: o?.start_s ?? c.start_s, end: o?.end_s ?? c.end_s, hook: { text: o?.hook ?? c.hook }, handle: { enabled: true, text: "@shortcutclips" } }); }
+  if (p === "/providers") return mockProviders(d);
+  if (R(/^\/providers\/([^/]+)\/key$/) && M === "DELETE") { mp().keys[m![1]] = false; if (m![1] === "claude_api") d.settings.anthropic_key_set = false; delete mp().tests[m![1]]; psave(); save(); return { ok: true }; }
+  if (R(/^\/providers\/([^/]+)\/test$/) && M === "POST") {
+    await sleep(900);
+    const st = mockProviders(d).find((x) => x.id === m![1])!;
+    const ok = st.status !== "needs_key" && st.status !== "not_installed" && st.status !== "not_running" && st.status !== "model_missing";
+    const r: ProviderTestResult = ok ? { ok: true, at: Math.floor(Date.now() / 1000), latency_ms: 1200, model: st.model, sample: "3 moments found in the sample transcript" } : { ok: false, at: Math.floor(Date.now() / 1000), error: st.needs_key ? "No API key set" : `Provider not ready (${st.status})` };
+    mp().tests[m![1]] = r; psave(); return r;
+  }
+  if (R(/^\/providers\/([^/]+)$/)) {
+    if (M === "PUT") {
+      const id = m![1];
+      if (typeof b.model === "string") { if (id === "ollama") d.settings.ollama_model = b.model; else mp().models[id] = b.model; }
+      if (b.api_key) { mp().keys[id] = true; if (id === "claude_api") d.settings.anthropic_key_set = true; delete mp().tests[id]; }
+      psave(); save();
+    }
+    const st = mockProviders(d).find((x) => x.id === m![1]); if (!st) throw new Error("Provider not found"); return st;
+  }
+  if (R(/^\/projects\/([^/]+)\/repick$/) && M === "POST") {
+    const pr = d.projects.find((x) => x.id === m![1])!;
+    pr.status = "analyzing"; pr.step = "analyzing"; pr.progress = 0.66; pr.error = null; pr.error_code = null; pr.ai_provider = b.ai_provider as never; pr.ai_model = mp().models[b.ai_provider as string] || DEFMODEL[b.ai_provider as string] || null;
+    Object.keys(d.clips).filter((k) => d.clips[k].project_id === pr.id).forEach((k) => delete d.clips[k]);
+    d.t0[pr.id] = Date.now() - 6000; save(); return pr;
   }
   if (p === "/setup") return mockSetup(d);
   if (p === "/setup/tasks" && M === "POST") {

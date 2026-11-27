@@ -245,3 +245,56 @@ Breakpoints: phone < 640 px, tablet 640–1024 px, desktop > 1024 px. Test viewp
 - Project JSON adds `tasks: [{id: "download"|"transcribe", label, progress 0..1, detail}]` (the two parallel jobs, for two bars), `elapsed_s` and `eta_s` (null when unknown). Overall `progress` is a monotonic weighted blend: download 25 %, transcribe 35 %, analyze 25 %, SEO 13 %, thumbnails 2 %.
 - `/projects/:id/events` sends an event at least once per second (heartbeat with fresh `elapsed_s`/`eta_s`); DB progress writes are throttled to 4/s. Transcription progress is interpolated between real checkpoints; Ollama/Claude calls are streamed so the step text shows e.g. `Scanning part 1 of 2 · 312 tokens · 24 tok/s`.
 - `clip.title` never contains hashtags; number titles are rewritten (`5: The Most X` -> `5 Most X`); existing clips are repaired on startup.
+
+## Round 6 (user request): per-provider settings, provider status/testing, switch provider per project
+
+### Worker
+- `GET /providers` → `[{id, label, note, status: ready|needs_key|not_installed|not_running|model_missing|error|untested, detail, needs_key: bool, key_set: bool, model, models_suggested: [..], installed_models?: [..] (ollama), version? (claude_code), last_test: {ok, at, latency_ms, model, error, sample} | null}]`
+- `GET /providers/:id` → the same object for one provider, plus its full config.
+- `PUT /providers/:id` takes `{model?, api_key?, options?}` and saves only that provider's config. An empty `api_key` is ignored; use `DELETE /providers/:id/key` to remove a key.
+- `POST /providers/:id/test` → `{ok, latency_ms, model, sample, error}`. It runs a tiny real request through the provider's actual interface (a mini pick over a 3-sentence fixture transcript) and stores the result as `last_test`. A test that fails sets status to `error`, with a readable message (invalid key, quota, model not found, not signed in, timeout).
+- `PUT /settings {ai_provider}` stays as the default provider.
+- `POST /projects/:id/repick {ai_provider, clip_length?, max_clips?}` re-runs picking and SEO on the existing transcript. This replaces the project's clips; renders that already exist are kept.
+- `POST /clips/:id/seo {ai_provider?, tone?}` regenerates SEO with any provider.
+- Remove `<provider>_*` keys from the generic settings payload once the web is moved to /providers; keep them readable for one release.
+
+### Web
+- **Settings: AI section.**
+  - A grid of provider cards shows name, short note and live status badge (Ready / Needs key / Not installed / Not running / Model missing / Error / Untested), plus the last test result ("Tested 2 min ago · 1.2 s"), and a "Default" marker on the default provider.
+  - **Selecting a card shows ONLY that provider's settings panel** under the grid:
+    - **model:** a select of suggested or installed models plus "Custom…"
+    - **API key** (if needed): masked, with Set / Replace / Remove
+    - **provider-specific extras:**
+      - Ollama: an installed models list and a pull button
+      - Claude plan: detected version, sign-in status and help text
+      - Basic: "No settings"
+    - a **Test connection** button with a spinner and the result (ok with latency and sample, or the error message)
+    - **Make default** (confirm)
+  - Nothing from other providers is shown in that panel. Remove the duplicate Anthropic key field and the separate per-provider model inputs.
+  - The Health card lists every provider's status.
+- **New clip (home):** the provider picker shows every provider with its status, the selected provider's model as a small select, and "Test" inline. Not-ready providers are disabled with a reason and a "Set up" link to Settings (focused on that provider: `/settings?provider=gemini`).
+- **Project page (suggestions):** the header gets a "Clips picked by: <provider> · <model>" chip and a **"Re-pick with…"** menu listing the ready providers, plus clip length and count. It asks for confirmation ("Replaces N clips; edits to them are lost; exports are kept") and then shows live progress the same way as processing.
+- **Editor SEO tab:** a provider select next to Tone for Regenerate.
+- The project JSON includes `ai_provider` and `ai_model` used (worker: store these on the project at pick time).
+
+### Round 6b (user request): undo and reset for each editor section
+- **Sections:** Captions, Brand, Music, Text, Stickers, Layout, Effects, Audio, Trim and SEO. Each maps to its edit_spec subtree(s): captions; handle (+ hook); music; texts; stickers; layout + aspect; effects; audio; start/end; seo + title/hook.
+- **Panel header:** each panel header gets **↶ Undo** and **⟲ Reset** buttons.
+  - **Undo** reverts only the most recent change made in that section (section-scoped history; the global undo/redo stays). It's disabled when the section has no history.
+  - **Reset** restores the section to its defaults. It always asks for confirmation and names the section ("Reset captions to the Bold Pop template defaults?"), and it can itself be undone with that section's Undo and the global Undo.
+- **What reset means per section:**
+  - Captions: the current template's defaults, with word edits cleared.
+  - Brand and Music: the default brand kit, or the app defaults if there's none.
+  - Text and Stickers: remove all layers.
+  - Layout and Effects: the app defaults.
+  - Audio: the app defaults.
+  - Trim: the AI's original start and end.
+  - SEO: the AI's original seo pack and selected title.
+- A small dot on a section tab shows that it differs from its defaults. There's also a "Reset all" in the editor's ⋯ menu (confirm).
+- **Worker:** clips keep `original: {start_s, end_s, title, hook, seo}`, captured at pick time and on repick. Existing clips get it backfilled from their current values on startup. `GET /clips/:id` returns it. `GET /defaults?clip_id=` returns the default edit_spec for that clip (app defaults + template + default brand kit), so the web knows what "reset" means without guessing.
+- **Per-section Redo (user request):**
+  - Each panel header has ↶ Undo, ↷ Redo and ⟲ Reset.
+  - Redo re-applies the last change that section's Undo reverted. A new edit in that section clears its redo stack.
+  - A Reset counts as one undoable step, so Undo brings the pre-reset state back and Redo re-applies the reset.
+  - Keyboard: when focus is inside a panel, ⌘Z / ⇧⌘Z act on that section; outside panels they act globally.
+  - Reset **always** shows a confirmation dialog. It can't be skipped, and there's no "don't ask again" option for it.

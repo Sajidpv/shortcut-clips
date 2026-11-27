@@ -294,6 +294,10 @@ def run_project(pid: str):
             check()
             P.analysis(f, text)
 
+        from .pipeline import providers as prov_mod
+        used = prov_mod.canon(opts.get("ai_provider") or cfg["ai_provider"])
+        db.update("projects", pid, ai_provider=used, ai_model=("" if used == "basic" else
+                  cfg.get(prov_mod.model_key(used)) or prov_mod.DEFAULT_MODELS[used]))
         picks = pick.pick_clips(tr["words"], pr["duration_s"] or tr.get("duration", 0), d / "audio.wav", opts, cfg,
                                 settings.anthropic_key(), settings.ollama_url(), acb, prow.get("title", ""),
                                 d / "source.mp4", json.loads(prow.get("meta") or "{}"))
@@ -301,10 +305,7 @@ def run_project(pid: str):
         if not picks:
             raise RuntimeError("The AI did not return any usable clips. Try again or change the clip length.")
         for old in db.q("SELECT id FROM clips WHERE project_id=?", (pid,)):
-            for r in db.q("SELECT id FROM renders WHERE clip_id=?", (old["id"],)):
-                for ext in ("mp4", "srt"):
-                    (paths.DATA / "renders" / f"{r['id']}.{ext}").unlink(missing_ok=True)
-            db.ex("DELETE FROM renders WHERE clip_id=?", (old["id"],))
+            snapshot_renders(old["id"])  # exports already made are kept, with their title/SEO snapshot
             (paths.DATA / "thumbs" / f"{old['id']}.jpg").unlink(missing_ok=True)
         db.ex("DELETE FROM clips WHERE project_id=?", (pid,))
         P.set(True, an=1.0, seo=1.0, step="Generating thumbnails")
@@ -314,7 +315,9 @@ def run_project(pid: str):
             th = thumb_for(cid, d / "source.mp4", (c["start"] + c["end"]) / 2)
             db.insert("clips", id=cid, project_id=pid, start_s=c["start"], end_s=c["end"], title=c["title"],
                       hook=c["hook"], score=c["score"], reason=c["reason"], hashtags=c["hashtags"],
-                      description=c["description"], thumbnail_url=th, edit_spec={}, seo=c["seo"], created_at=db.now())
+                      description=c["description"], thumbnail_url=th, edit_spec={}, seo=c["seo"],
+                      original={"start_s": c["start"], "end_s": c["end"], "title": c["title"], "hook": c["hook"],
+                                "seo": c["seo"]}, created_at=db.now())
         setp("ready", "Done", 1.0, finished_at=time.time(), tasks=[])
     except (_Cancel, dl.Cancelled, transcribe.Cancelled):
         setp("cancelled", "Cancelled", finished_at=time.time())
@@ -332,6 +335,40 @@ def _project_loop():
             run_project(pid)
         except Exception:
             traceback.print_exc()
+
+
+def backfill_originals() -> int:
+    """Idempotent: clips without an `original` get it from their current values."""
+    n = 0
+    for c in db.q("SELECT id, start_s, end_s, title, hook, seo FROM clips WHERE original IS NULL OR original IN ('', '{}')"):
+        try:
+            seo = json.loads(c["seo"] or "{}")
+        except Exception:
+            seo = {}
+        db.update("clips", c["id"], original={"start_s": c["start_s"], "end_s": c["end_s"], "title": c["title"],
+                                              "hook": c["hook"], "seo": seo})
+        n += 1
+    return n
+
+
+def default_spec(clip: dict | None = None) -> dict:
+    """App defaults + the clip's template + the default brand kit; no saved edits. start/end = the AI's original."""
+    c = None
+    if clip:
+        orig = json.loads(clip.get("original") or "{}")
+        c = dict(clip, start_s=orig.get("start_s", clip["start_s"]), end_s=orig.get("end_s", clip["end_s"]),
+                 hook=orig.get("hook", clip.get("hook")))
+    return build_spec({}, c, default_kit())
+
+
+def snapshot_renders(clip_id: str):
+    c = db.one("SELECT title, hashtags, description, thumbnail_url, seo FROM clips WHERE id=?", (clip_id,))
+    if not c:
+        return
+    snap = {"title": c["title"], "hashtags": json.loads(c["hashtags"] or "[]"), "description": c["description"],
+            "seo": json.loads(c["seo"] or "{}") or None}
+    for r in db.q("SELECT id FROM renders WHERE clip_id=?", (clip_id,)):
+        db.update("renders", r["id"], snapshot=snap)
 
 
 def repair_clip_titles() -> int:

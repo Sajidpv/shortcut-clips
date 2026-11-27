@@ -6,6 +6,8 @@ import { api, mediaUrl } from "@/lib/api";
 import { deepMerge, fmtTime, withDefaults } from "@/lib/editSpec";
 import { patch, useEditor, usePlayer, useSeo } from "@/lib/editorStore";
 import { SeoEditor } from "../Seo";
+import { useProviders } from "../ProviderCards";
+import { usable } from "@/lib/providerStore";
 import { confirmAction } from "../Confirm";
 import type { AssetKind, CaptionsSpec, EditSpec, Platform, Sticker, TextLayer } from "@/lib/types";
 import { Button, ColorInput, Field, inputCls, Select, Slider, toast, Toggle } from "../ui";
@@ -355,24 +357,29 @@ export function TrimPanel() {
 
 // ---------------- SEO
 let seoTimer: ReturnType<typeof setTimeout> | null = null;
+let seoLastPush = 0;
 export function SeoPanel() {
   const seo = useSeo((s) => s.seo);
-  const { clipId, setTitle } = useEditorData();
+  const { clipId, setTitle, title } = useEditorData();
   const [busy, setBusy] = useState(false);
   const save = (next: import("@/lib/types").Seo, extra: { title?: string } = {}, now = false) => {
+    const nowT = Date.now();
+    if (now || nowT - seoLastPush > 1500) { useSeo.getState().push({ seo: useSeo.getState().seo, title }); seoLastPush = nowT; }
     useSeo.getState().set(next);
     if (seoTimer) clearTimeout(seoTimer);
     seoTimer = setTimeout(() => api.patchClip(clipId, { seo: next, selected_title: next.selected_title, ...extra }).catch((e) => toast(e.message, { kind: "error" })), now ? 0 : 600);
   };
-  const regen = async (tone: import("@/lib/types").SeoTone) => {
+  const { providers } = useProviders();
+  const regen = async (tone: import("@/lib/types").SeoTone, provider?: string) => {
     if (useSeo.getState().seo && !(await confirmAction({ title: "Regenerate the SEO pack?", body: "This overwrites your edited title, description and tags.", confirmLabel: "Regenerate", destructive: true, skipKey: "seo_regen" }))) return;
     setBusy(true);
+    useSeo.getState().push({ seo: useSeo.getState().seo, title });
     if (seoTimer) clearTimeout(seoTimer);
-    try { const n = await api.regenSeo(clipId, { tone }); useSeo.getState().set(n); if (n.titles[n.selected_title]) setTitle(n.titles[n.selected_title].text); toast("SEO pack regenerated"); }
+    try { const n = await api.regenSeo(clipId, { tone, ai_provider: provider }); useSeo.getState().set(n); if (n.titles[n.selected_title]) setTitle(n.titles[n.selected_title].text); toast("SEO pack regenerated"); }
     catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
     setBusy(false);
   };
   if (!seo) return <Sec title="SEO"><p className="text-sm text-muted">No SEO pack yet for this clip.</p><Button onClick={() => regen("neutral")} disabled={busy} data-testid="seo-regen">Generate SEO pack</Button></Sec>;
-  return <SeoEditor seo={seo} onChange={(n) => save(n)} regenerating={busy} onRegenerate={regen}
+  return <SeoEditor providers={(providers || []).filter(usable).map((p) => ({ id: p.id, label: p.label }))} seo={seo} onChange={(n) => save(n)} regenerating={busy} onRegenerate={regen}
     onPickTitle={(i) => { const next = { ...seo, selected_title: i }; setTitle(seo.titles[i].text); save(next, { title: seo.titles[i].text }, true); }} />;
 }

@@ -51,7 +51,7 @@ export type ProjectStatus = "queued" | "downloading" | "transcribing" | "analyzi
 export interface Project {
   id: string; youtube_url: string; title: string; thumbnail_url: string | null;
   duration_s: number; status: ProjectStatus; step: string | null; progress: number;
-  error: string | null; error_code?: string | null; elapsed_s?: number; eta_s?: number | null; tasks?: { id: string; label: string; progress: number; detail?: string | null }[]; created_at: number | string; clip_count: number;
+  error: string | null; error_code?: string | null; ai_provider?: ProviderId | null; ai_model?: string | null; elapsed_s?: number; eta_s?: number | null; tasks?: { id: string; label: string; progress: number; detail?: string | null }[]; created_at: number | string; clip_count: number;
 }
 export interface NewProjectBody {
   url: string; clip_length: "15-30" | "30-60" | "60-90" | "auto"; max_clips: number;
@@ -65,7 +65,7 @@ export interface Seo { titles: SeoTitle[]; selected_title: number; description: 
 export interface Clip {
   id: string; project_id: string; start_s: number; end_s: number; title: string; hook: string;
   score: number; reason: string; hashtags: string[]; description: string; thumbnail_url: string | null;
-  edit_spec?: EditSpec; seo?: Seo; selected_title?: number;
+  edit_spec?: EditSpec; original?: { start_s: number; end_s: number; title: string; hook: string; seo?: Seo | null }; seo?: Seo; selected_title?: number;
 }
 export interface Render {
   id: string; clip_id: string; status: "queued" | "rendering" | "done" | "error";
@@ -99,3 +99,11 @@ export interface OllamaModels {
   recommended: { name: string; size_gb: number; ram_gb: number; note?: string }[]; system_ram_gb: number;
 }
 export interface WhisperModel { name: string; engine: string; size_mb: number; downloaded: boolean }
+
+// ---- Round 6: provider state
+export type ProviderStatus = "ready" | "needs_key" | "not_installed" | "not_running" | "model_missing" | "not_signed_in" | "error" | "untested";
+export interface ProviderTestResult { ok: boolean; at?: number | string; latency_ms?: number; model?: string | null; error?: string | null; sample?: string | null }
+export interface ProviderState {
+  id: ProviderId; label: string; note: string; status: ProviderStatus; detail?: string | null; needs_key: boolean; key_set: boolean;
+  model?: string | null; models_suggested?: string[]; installed_models?: string[]; version?: string | null; last_test: ProviderTestResult | null;
+}
