@@ -1,0 +1,20 @@
+{
+  "name": "Shortcut Clips",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "20" }
+  },
+  "hostRequirements": { "cpus": 2, "memory": "8gb" },
+  "containerEnv": {
+    "FFMPEG": "/usr/bin/ffmpeg",
+    "FFPROBE": "/usr/bin/ffprobe",
+    "SC_WHISPER_MODEL": "base"
+  },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "postStartCommand": "bash .devcontainer/start-bg.sh",
+  "forwardPorts": [3000],
+  "portsAttributes": {
+    "3000": { "label": "Shortcut Clips", "onAutoForward": "openBrowser" },
+    "8787": { "label": "worker (internal)", "onAutoForward": "silent" }
+  }
+}
