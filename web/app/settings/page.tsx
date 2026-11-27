@@ -4,6 +4,8 @@ import { Check, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { Button, Chip, ErrorBox, Field, inputCls, PageHeader, Spinner, toast, useAsync } from "@/components/ui";
 import { TaskButton, useSetupLoaded } from "@/components/SetupBits";
+import { confirmAction, resetConfirmations } from "@/components/Confirm";
+import { canon, providerMeta } from "@/lib/providers";
 import { ProviderToggle } from "@/components/ProviderToggle";
 import type { Settings } from "@/lib/types";
 
@@ -26,9 +28,10 @@ export default function SettingsPage() {
 
   async function save() {
     if (!form) return;
+    if (s.data && canon(form.ai_provider) !== canon(s.data.ai_provider) && !(await confirmAction({ title: "Change the default AI provider?", body: `New projects will use ${providerMeta(form.ai_provider).label}.`, confirmLabel: "Change", skipKey: "provider_default" }))) return;
     setSaving(true);
     try {
-      const body: Partial<Settings> = { ai_provider: form.ai_provider, claude_model: form.claude_model, ollama_model: form.ollama_model, whisper_model: form.whisper_model, default_template: form.default_template, default_brand_kit_id: form.default_brand_kit_id };
+      const body: Partial<Settings> = { ai_provider: form.ai_provider, claude_model: form.claude_model, openai_model: form.openai_model, gemini_model: form.gemini_model, ollama_model: form.ollama_model, whisper_model: form.whisper_model, default_template: form.default_template, default_brand_kit_id: form.default_brand_kit_id };
       if (key) body.anthropic_api_key = key;
       const r = await api.saveSettings(body);
       s.set(r); setEdit({}); setKey(""); toast("Settings saved"); health.reload();
@@ -41,16 +44,16 @@ export default function SettingsPage() {
     <li className="flex items-center justify-between py-2 text-sm"><span>{label}</span><span className={`flex items-center gap-1.5 ${ok ? "text-ok" : "text-danger"}`}>{ok ? <Check size={14} /> : <X size={14} />}{ok ? "OK" : "Not available"}{extra && <span className="text-muted"> {extra}</span>}</span></li>
   );
   return (
-    <div className="mx-auto grid max-w-5xl gap-8 p-6 md:p-10 lg:grid-cols-[1fr_300px]">
+    <div className="mx-auto grid max-w-5xl gap-8 p-4 sm:p-6 md:p-10 lg:grid-cols-[1fr_300px]">
       <div className="lg:col-span-2"><PageHeader title="Settings" /></div>
       <div className="space-y-5">
         {s.error && <ErrorBox message={s.error} onRetry={s.reload} />}
         {s.loading && <div className="skeleton h-80 rounded-xl" />}
         {form && (
           <form onSubmit={(e) => { e.preventDefault(); save(); }} className="space-y-5 rounded-2xl border border-line bg-surface p-5">
-            <Field label="AI provider">
-              <ProviderToggle value={form.ai_provider} onChange={(p) => set({ ai_provider: p })} health={health.data} ollamaModel={form.ollama_model} />
-            </Field>
+            <div><h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">AI provider</h3><ProviderToggle value={form.ai_provider} onChange={(p) => set({ ai_provider: p })} health={health.data} ollamaModel={form.ollama_model} /></div>
+            <Field label="OpenAI model"><input className={inputCls} value={form.openai_model || ""} placeholder="gpt-4.1-mini" onChange={(e) => set({ openai_model: e.target.value })} /></Field>
+            <Field label="Gemini model"><input className={inputCls} value={form.gemini_model || ""} placeholder="gemini-2.5-flash" onChange={(e) => set({ gemini_model: e.target.value })} /></Field>
             <Field label="Claude model"><input className={inputCls} value={form.claude_model} onChange={(e) => set({ claude_model: e.target.value })} /></Field>
             <Field label="Ollama model" hint={health.data?.ollama_up === false ? "Ollama is not running." : health.data && health.data.ollama_model_ready === false ? "This model is not downloaded yet." : undefined}>
               <div className="space-y-2">
@@ -72,7 +75,8 @@ export default function SettingsPage() {
             </Field>
             <Field label="Default caption template"><select className={inputCls} value={form.default_template} onChange={(e) => set({ default_template: e.target.value })}>{(tpls.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}{!tpls.data?.some((t) => t.id === form.default_template) && <option value={form.default_template}>{form.default_template}</option>}</select></Field>
             <Field label="Default brand kit"><select className={inputCls} value={form.default_brand_kit_id || ""} onChange={(e) => set({ default_brand_kit_id: e.target.value || null })}><option value="">None</option>{(kits.data || []).map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}</select></Field>
-            <Button type="submit" variant="primary" disabled={saving}>{saving && <Spinner />} Save settings</Button>
+            <div className="flex flex-wrap gap-2"><Button type="submit" variant="primary" disabled={saving}>{saving && <Spinner />} Save settings</Button>
+              <Button type="button" onClick={() => { resetConfirmations(); toast("Confirmations reset"); }}>Reset confirmations</Button></div>
           </form>
         )}
       </div>

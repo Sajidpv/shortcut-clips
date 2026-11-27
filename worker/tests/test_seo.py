@@ -194,3 +194,31 @@ def test_pick_title_has_no_hashtags_and_differs_per_clip():
     assert res and all("#" not in c["title"] for c in res)
     if len(res) > 1:
         assert res[0]["title"] != res[1]["title"]
+
+
+def test_clean_title_strips_all_hashtags():
+    assert seo.clean_title("5: The Most Chaotic GTA 6 Heist #gta6 #chaos") == "5: The Most Chaotic GTA 6 Heist"
+    assert seo.clean_title("GTA 6: Who's Next? #gta6 #policechase") == "GTA 6: Who's Next?"
+    assert seo.clean_title("Keep #inline tags out #x") == "Keep tags out"
+
+
+def test_number_titles_rewritten():
+    assert seo.fix_number_title("5: The Most Chaotic GTA 6 Heist") == "5 Most Chaotic GTA 6 Heist"
+    assert seo.fix_number_title("3 - These Tricks Win") == "3 Tricks Win"
+    assert seo.fix_number_title("3 Things About Sleep") == "3 Things About Sleep"
+    out = seo.normalize_seo({"titles": [{"style": "number", "text": "5: The Most Chaotic Heist #a #b"}]}, "T", "H")
+    num = next(t for t in out["titles"] if t["style"] == "number")["text"]
+    assert num.startswith("5 Most Chaotic Heist") and not num.startswith("5:")
+
+
+def test_repair_existing_clips_idempotent():
+    from worker import db, jobs
+    db.insert("projects", id="pfix", youtube_url="u", status="ready", created_at=db.now())
+    db.insert("clips", id="cfix", project_id="pfix", start_s=0, end_s=30, title="5: The Most Chaotic Heist #gta6 #chaos",
+              hook="Hook #a #b", score=1, reason="", hashtags=[], description="", edit_spec={},
+              seo={"titles": [{"style": "number", "text": "5: The Most Wild #a #b"}]}, created_at=db.now())
+    assert jobs.repair_clip_titles() >= 1
+    c = db.one("SELECT title, hook, seo FROM clips WHERE id='cfix'")
+    assert c["title"] == "5 Most Chaotic Heist" and c["hook"] == "Hook"
+    assert "5 Most Wild" in c["seo"]
+    assert jobs.repair_clip_titles() == 0

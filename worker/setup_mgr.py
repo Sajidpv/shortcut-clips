@@ -331,6 +331,53 @@ def claude_test(api_key=None) -> dict:
     return {"ok": True, "model": cfg["claude_model"], "error": ""}
 
 
+# ------------------------------------------------------------------ other providers
+CLAUDE_CODE_HELP = {"npm": "npm install -g @anthropic-ai/claude-code", "url": "https://docs.claude.com/en/docs/claude-code"}
+
+
+def _set_status(key, val):
+    db.ex("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, json.dumps(val)))
+
+
+def provider_test(provider: str, api_key=None) -> dict:
+    """One tiny real request. Valid keys are saved to .env. Returns {ok, model, error}."""
+    from .pipeline import pick, providers
+    cfg = settings.get_settings()
+    model = cfg.get(providers.model_key(provider)) or providers.DEFAULT_MODELS[provider]
+    try:
+        if provider == "claude_code":
+            if not providers.find_claude_bin():
+                return {"ok": False, "model": model, "error": "Claude Code isn't installed.", "install_help": CLAUDE_CODE_HELP}
+            providers.claude_code_run("Reply with: OK", None, model, timeout=90)
+            _set_status("claude_code_status", "ok")
+            return {"ok": True, "model": model, "error": "", "version": providers.claude_code_version()}
+        key = (api_key or "").strip() or (settings.openai_key() if provider == "openai" else settings.gemini_key())
+        if not key:
+            return {"ok": False, "model": model, "error": "No API key set."}
+        if provider == "openai":
+            import openai
+            openai.OpenAI(api_key=key, timeout=30).chat.completions.create(
+                model=model, max_completion_tokens=5, messages=[{"role": "user", "content": "Reply with: ok"}])
+            if api_key:
+                settings.put_settings({"openai_api_key": api_key})
+        elif provider == "gemini":
+            from google import genai
+            genai.Client(api_key=key).models.generate_content(model=model, contents="Reply with: ok")
+            if api_key:
+                settings.put_settings({"gemini_api_key": api_key})
+        else:
+            raise ValueError(provider)
+        return {"ok": True, "model": model, "error": ""}
+    except pick.PickError as e:
+        if provider == "claude_code" and "signed in" in str(e):
+            _set_status("claude_code_status", "not_signed_in")
+        return {"ok": False, "model": model, "error": str(e)}
+    except pick.LlmSoftError as e:
+        return {"ok": False, "model": model, "error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "model": model, "error": str(e)[:300]}
+
+
 # ------------------------------------------------------------------ checklist
 def ffmpeg_version() -> str:
     try:
@@ -409,11 +456,37 @@ def checklist(env: dict | None = None) -> dict:
         oi.update(progress=ot.progress, task_id=ot.id, task_detail=ot.detail)
     items.append(oi)
 
+    from .pipeline import providers
+    cc = env["claude_code"] if "claude_code" in env else {
+        "bin": providers.find_claude_bin(), "status": settings.claude_code_status(),
+        "version": providers.claude_code_version() if providers.find_claude_bin() else ""}
+    if not cc["bin"]:
+        cci = {"id": "claude_code", "label": providers.LABELS["claude_code"], "status": "not_installed", "detail": "",
+               "actions": ["install_help"], "install_help": CLAUDE_CODE_HELP}
+    elif cc["status"] == "not_signed_in":
+        cci = {"id": "claude_code", "label": providers.LABELS["claude_code"], "status": "not_signed_in",
+               "detail": cc["version"] + " · run `claude` once in Terminal to sign in", "actions": ["test"]}
+    else:
+        cci = {"id": "claude_code", "label": providers.LABELS["claude_code"], "status": "ok",
+               "detail": cc["version"] + (" · signed in" if cc["status"] == "ok" else " · use Test to check sign-in"),
+               "actions": ["test"], "note": "Uses your Claude plan's usage limits."}
+    items.append(cci)
+    ok_key = env["openai_key"] if "openai_key" in env else bool(settings.openai_key())
+    items.append({"id": "openai", "label": providers.LABELS["openai"], "status": "ok" if ok_key else "missing",
+                  "detail": "key set" if ok_key else "no key", "actions": ["set_key", "test"],
+                  "note": "A ChatGPT Plus subscription doesn't include API access."})
+    gk = env["gemini_key"] if "gemini_key" in env else bool(settings.gemini_key())
+    items.append({"id": "gemini", "label": providers.LABELS["gemini"], "status": "ok" if gk else "missing",
+                  "detail": "key set" if gk else "no key", "actions": ["set_key", "test"],
+                  "note": "A free key is available from Google AI Studio."})
+
     mok = env["music_ok"] if "music_ok" in env else bool(db.one("SELECT id FROM assets WHERE kind='music' LIMIT 1"))
     items.append({"id": "music", "label": "Bundled music", "status": "ok" if mok else "missing",
                   "detail": "", "actions": [] if mok else ["generate"]})
 
-    ready_providers = ["basic"] + (["claude"] if key_set and not invalid else []) + (["ollama"] if ready else [])
+    ready_providers = ["basic"] + (["claude_api", "claude"] if key_set and not invalid else []) \
+        + (["claude_code"] if cci["status"] == "ok" else []) + (["openai"] if ok_key else []) \
+        + (["gemini"] if gk else []) + (["ollama"] if ready else [])
     return {"items": items, "ready_providers": ready_providers,
             "can_start": bool(fv) and bool(ready_providers)}
 

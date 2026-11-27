@@ -191,3 +191,57 @@ Every dependency the app needs can be checked and fixed from the UI. No terminal
 - **Progress**: `step` text during download is e.g. `Downloading video: 412 MB of 936 MB · 7.8 MB/s · 1:10 left`, `Downloading audio: ...`, `Transcribing (small, mlx) · video 41 MB of 67 MB ...`, `Merging audio and video…`. Audio downloads first and transcription starts while the video is still downloading. DB writes are throttled to ~2/s.
 - **Sparse speech** (fewer than 40 words per requested clip, e.g. gameplay): no LLM call; clips are picked by audio energy (60 %) + scene-change density (40 %) over a time grid, SEO from the basic templates, `reason` says why.
 - **Setup**: `GET /setup`, `POST/GET /setup/tasks[/:id[/events|/cancel]]`, `POST /setup/ollama/start`, `GET /setup/ollama/models`, `DELETE /setup/ollama/models/:name`, `GET /setup/whisper/models`, `POST /setup/claude/test` as specified above. Checklist items may also carry `install_help` (`{brew, url}`), `progress`, `task_id`, `task_detail`. Task `detail` strings: `1.2 GB of 4.7 GB · 18 MB/s · 3:10 left`. A valid key tested with `api_key` is saved to `.env`. Ollama is never auto-installed.
+
+## Round 5 (user request): confirmations, export delete, clip switcher, more AI providers, responsive
+
+### 1. Confirmations everywhere (web)
+One reusable `ConfirmDialog` component: an accessible modal with focus trap, Esc to cancel, Enter to confirm, a destructive style for deletes, and an optional summary list of what will happen.
+- **Always confirm** (cannot be skipped): delete project, delete clip, delete render, bulk delete renders, delete asset, delete brand kit, delete Ollama or Whisper model, cancel processing, cancel a setup download, and retry or re-pick a project (it replaces its clips; the dialog says how many clips will be replaced and that edits to them are lost).
+- **Confirm with a "Don't ask again" checkbox** (stored in localStorage; Settings has a "Reset confirmations" button): start export (summary: aspect, layout, template, resolution, music on/off, est. duration), batch export N clips, regenerate SEO (it overwrites the edited title, description and tags), apply a template or brand kit (it overwrites caption/brand settings), split a clip, change the AI provider default, update yt-dlp, and leaving the editor with unsaved changes (also a `beforeunload` guard).
+- Undo stays available in the editor, so small edits never prompt.
+
+### 2. Exports: delete (worker + web)
+- `DELETE /renders/:id` removes the MP4, SRT and thumbnail files plus the DB row. It returns 409 while the render is in progress, unless `?force=1`, which cancels the render first.
+- `POST /renders/delete` takes `{ids:[...]}` for bulk delete and returns `{deleted:[...], failed:[{id,reason}]}`.
+- Web: a delete (trash) button on each export card, checkboxes plus "Select all" and a sticky bulk bar ("Delete N" / "Download N"). It confirms every time, and an "Undo" toast is not required, because deletion is final and the dialog says so.
+- Also add a delete action for projects (on the Projects list and the project page) and for single clips (on suggestion cards), using the existing `DELETE /projects/:id` and a new `DELETE /clips/:id`.
+
+### 3. Editor: switch clip within the project (web)
+- Top bar: "‹ Prev" / "Next ›" buttons and a clip picker dropdown listing every clip in the project, with thumbnail, rank, score, duration and title. The current clip is highlighted.
+- Keyboard: `[` and `]` go to the previous and next clip.
+- Switching flushes any pending autosave first, then navigates. If a save is still failing, it confirms.
+- Mobile: the picker becomes a bottom sheet.
+
+### 4. AI providers (worker + web)
+`ai_provider` ∈ `basic | ollama | claude_api | claude_code | openai | gemini`. The value `claude` stays as an alias for `claude_api`.
+| id | label | auth | notes |
+|---|---|---|---|
+| `claude_code` | Claude (your Claude plan, no API key) | the local Claude Code CLI login | Runs `claude -p "<prompt>" --output-format json` (add `--model sonnet` if supported) as a subprocess, with the JSON schema in the prompt; parse and validate, then retry once on bad JSON. It finds the binary in PATH, `~/.claude/local/claude`, `/opt/homebrew/bin/claude`, or the newest `~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude`. Timeout 240 s. Usage counts toward the user's Claude plan limits, and the Settings label says so. Setup item `claude_code`: `ok` (show version + "signed in" if a trivial `claude -p "reply OK"` works) / `not_installed` (show the install command `npm install -g @anthropic-ai/claude-code` + a docs link) / `not_signed_in` (tell the user to run `claude` once in Terminal to sign in). Never pass API keys through env to it. Run it with cwd = a temp dir and `--max-turns 1`, with tools off if the flag exists (`--allowedTools ""` or equivalent; check `claude --help`). |
+| `claude_api` | Claude API | `ANTHROPIC_API_KEY` | existing |
+| `openai` | ChatGPT / OpenAI API | `OPENAI_API_KEY` | `openai` Python SDK, Chat Completions with `response_format` json_schema. Default model `gpt-4.1-mini`, configurable. The label notes that a ChatGPT Plus subscription doesn't include API access. |
+| `gemini` | Google Gemini API | `GEMINI_API_KEY` | `google-genai` SDK, JSON response schema. Default model `gemini-2.5-flash`, configurable. The label notes that a free key is available from Google AI Studio. |
+| `ollama` | Local (Ollama) | none | existing |
+| `basic` | Basic (no AI) | none | existing |
+- Settings stores `<provider>_model` for each provider. Keys are written to `.env` only, and `GET /settings` returns only `<provider>_key_set`.
+- `POST /setup/<provider>/test` (e.g. `/setup/openai/test`) takes `{api_key?}`, does a tiny real request, and saves the key if it works. `/setup/claude/test` stays.
+- Each provider gets a setup item in `GET /setup` and an entry in `/health` `providers_available`.
+- One provider interface (`pick(chunks, ctx)`, `seo(clip_ctx)`) shared by all providers, with streaming progress where the SDK supports it and token/elapsed progress otherwise.
+- Web: the provider select (home + Settings) becomes a dropdown/grid of cards. Each card shows status (Ready / Needs key / Not installed), a short note ("uses your Claude plan", "free tier", "paid API", "runs on this Mac"), and an inline "Add key" / "Test" / "How to install" button.
+
+### 5. Responsive (web)
+Breakpoints: phone < 640 px, tablet 640–1024 px, desktop > 1024 px. Test viewports: 390×844, 768×1024 and 1024×768.
+- **Sidebar:** a slide-in drawer with a hamburger menu on phone; an icon-only rail on tablet; full width on desktop.
+- **Home:** a stacked form on phone, with the options in a 2×2 grid.
+- **Suggestions grid:** 1 column on phone, 2–3 on tablet. The sticky bulk bar sits at the bottom with safe-area padding.
+- **Editor:**
+  - On phone: the preview sits on top (sticky, max 55vh) and the tool tabs become a horizontally scrollable icon bar under it, with the panel below. The transcript moves into a "Transcript" tab, and Export goes in the top bar.
+  - On tablet: two columns (tools | preview), with the transcript as a toggleable drawer.
+  - Drag-to-position must work with touch (pointer events, `touch-action: none` on draggable layers), and trim handles must have large touch targets.
+- **Exports, Setup, Settings, Library and Brand:** single column on phone, with tables turned into cards.
+- **Dialogs** become full-width bottom sheets on phone.
+- **No horizontal page scroll** at any test viewport. Tap targets are at least 44 px.
+
+### Worker deviations: live progress (project JSON)
+- Project JSON adds `tasks: [{id: "download"|"transcribe", label, progress 0..1, detail}]` (the two parallel jobs, for two bars), `elapsed_s` and `eta_s` (null when unknown). Overall `progress` is a monotonic weighted blend: download 25 %, transcribe 35 %, analyze 25 %, SEO 13 %, thumbnails 2 %.
+- `/projects/:id/events` sends an event at least once per second (heartbeat with fresh `elapsed_s`/`eta_s`); DB progress writes are throttled to 4/s. Transcription progress is interpolated between real checkpoints; Ollama/Claude calls are streamed so the step text shows e.g. `Scanning part 1 of 2 · 312 tokens · 24 tok/s`.
+- `clip.title` never contains hashtags; number titles are rewritten (`5: The Most X` -> `5 Most X`); existing clips are repaired on startup.

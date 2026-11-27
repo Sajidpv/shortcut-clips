@@ -6,6 +6,7 @@ import wave
 
 import numpy as np
 
+from . import providers
 from . import seo as seomod
 
 LENGTHS = {"15-30": (15, 30), "30-60": (30, 60), "60-90": (60, 90), "auto": (20, 60)}
@@ -215,58 +216,113 @@ def build_prompt(sents, n, min_len, max_len, trends="", ctx=""):
             f"{ctx}\n\nTRANSCRIPT:\n{lines}")
 
 
-def claude_json(prompt, model, api_key, schema, name="submit", max_tokens=1500, timeout=LLM_TIMEOUT):
+_EXPECTED = {"pick": 350.0, "seo": 800.0}  # running average of output tokens per call kind
+
+
+class TokenMeter:
+    """Counts streamed tokens and reports (fraction, 'N tokens · R tok/s') about 3x per second."""
+
+    def __init__(self, kind, cap, prog):
+        import time
+        self.kind, self.cap, self.prog, self.n = kind, cap, prog, 0
+        self.t0 = self.last = time.time()
+        self.expected = max(50.0, min(float(cap), _EXPECTED.get(kind, 400.0)))
+
+    def add(self, k=1.0):
+        import time
+        self.n += k
+        now = time.time()
+        if self.prog and now - self.last >= 0.3:
+            self.last = now
+            rate = self.n / max(now - self.t0, 0.1)
+            self.prog(min(0.95, self.n / self.expected), f"{int(self.n)} tokens · {rate:.0f} tok/s")
+
+    def done(self):
+        _EXPECTED[self.kind] = 0.5 * _EXPECTED.get(self.kind, self.n) + 0.5 * max(self.n, 1)
+        if self.prog:
+            self.prog(1.0, f"{int(self.n)} tokens")
+
+
+def claude_json(prompt, model, api_key, schema, name="submit", max_tokens=1500, timeout=LLM_TIMEOUT, prog=None,
+                kind="pick"):
     if not api_key:
         raise PickError("No Anthropic API key. Add ANTHROPIC_API_KEY in Settings to use Claude.")
     import anthropic
     client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
     tool = {"name": name, "description": "Submit the result.", "input_schema": schema}
+    meter = TokenMeter(kind, max_tokens, prog)
     try:
-        r = client.messages.create(model=model, max_tokens=max_tokens, tools=[tool],
-                                   tool_choice={"type": "tool", "name": name},
-                                   messages=[{"role": "user", "content": prompt}])
+        with client.messages.stream(model=model, max_tokens=max_tokens, tools=[tool],
+                                    tool_choice={"type": "tool", "name": name},
+                                    messages=[{"role": "user", "content": prompt}]) as stream:
+            for ev in stream:
+                if getattr(ev, "type", "") == "input_json":
+                    meter.add(max(1, len(getattr(ev, "partial_json", "") or "") / 4))
+            r = stream.get_final_message()
     except anthropic.AuthenticationError:
         raise PickError("Anthropic rejected the API key. Check it in Settings.")
     except (anthropic.APITimeoutError, anthropic.RateLimitError, anthropic.InternalServerError) as e:
         raise LlmSoftError(str(e))
     except anthropic.APIError as e:
         raise PickError(f"Claude request failed: {e}")
+    meter.done()
     for b in r.content:
         if b.type == "tool_use":
             return b.input
     raise LlmSoftError("Claude returned no data.")
 
 
-def ollama_json(prompt, model, base_url, schema, num_predict=700, keep_alive="10m", timeout=LLM_TIMEOUT):
+def ollama_json(prompt, model, base_url, schema, num_predict=700, keep_alive="10m", timeout=LLM_TIMEOUT, prog=None,
+                kind="pick"):
+    import time
     import httpx
+    meter = TokenMeter(kind, num_predict, prog)
+    deadline = time.time() + timeout
+    text = []
     try:
-        r = httpx.post(f"{base_url}/api/chat", timeout=timeout, json={
-            "model": model, "stream": False, "format": schema, "keep_alive": keep_alive,
-            "options": {"num_ctx": 8192, "temperature": 0.3, "num_predict": num_predict},
-            "messages": [{"role": "user", "content": prompt}]})
-        r.raise_for_status()
+        with httpx.stream("POST", f"{base_url}/api/chat", timeout=httpx.Timeout(15, read=60), json={
+                "model": model, "stream": True, "format": schema, "keep_alive": keep_alive,
+                "options": {"num_ctx": 8192, "temperature": 0.3, "num_predict": num_predict},
+                "messages": [{"role": "user", "content": prompt}]}) as r:
+            if r.status_code == 404:
+                raise PickError(f"Ollama doesn't have the model '{model}'. Try: ollama pull {model}")
+            if r.status_code >= 400:
+                raise LlmSoftError(f"Ollama error {r.status_code}")
+            for line in r.iter_lines():
+                if time.time() > deadline:
+                    raise LlmSoftError(f"Ollama timed out after {timeout}s")
+                if not line:
+                    continue
+                m = json.loads(line)
+                if m.get("error"):
+                    raise LlmSoftError(str(m["error"])[:200])
+                piece = (m.get("message") or {}).get("content", "")
+                if piece:
+                    text.append(piece)
+                    meter.add(1)
+                if m.get("done"):
+                    if m.get("eval_count"):
+                        meter.n = m["eval_count"]
+                    break
     except httpx.ConnectError:
         raise PickError(f"Ollama is not running at {base_url}. Start Ollama or switch provider in Settings.")
-    except httpx.TimeoutException as e:
+    except httpx.TimeoutException:
         raise LlmSoftError(f"Ollama timed out after {timeout}s")
-    except httpx.HTTPStatusError as e:
-        if e.response.status_code == 404:
-            raise PickError(f"Ollama doesn't have the model '{model}'. Try: ollama pull {model}")
-        raise LlmSoftError(f"Ollama error {e.response.status_code}")
     except httpx.HTTPError as e:
         raise LlmSoftError(str(e))
+    meter.done()
     try:
-        return json.loads(r.json()["message"]["content"])
+        return json.loads("".join(text))
     except Exception:
         raise LlmSoftError("Ollama returned invalid JSON.")
 
 
-def claude_pick(prompt, model, api_key):
-    return claude_json(prompt, model, api_key, PICK_SCHEMA, "submit_clips", 1500).get("clips", [])
+def claude_pick(prompt, model, api_key, prog=None):
+    return claude_json(prompt, model, api_key, PICK_SCHEMA, "submit_clips", 1500, prog=prog).get("clips", [])
 
 
-def ollama_pick(prompt, model, base_url, keep_alive="10m"):
-    return ollama_json(prompt, model, base_url, PICK_SCHEMA, 700, keep_alive).get("clips", [])
+def ollama_pick(prompt, model, base_url, keep_alive="10m", prog=None):
+    return ollama_json(prompt, model, base_url, PICK_SCHEMA, 700, keep_alive, prog=prog).get("clips", [])
 
 
 def seo_prompt(title, hook, transcript_text, tone, language, ctx, trends, topic=""):
@@ -276,11 +332,18 @@ def seo_prompt(title, hook, transcript_text, tone, language, ctx, trends, topic=
             f"{seomod.SEO_INSTRUCTIONS} Titles must describe THIS moment from the clip transcript above; they must NOT repeat, contain or start with the video title. Hashtags and keywords must relate to the video title/tags above.{trends}")
 
 
-def llm_seo(provider, prompt, cfg, api_key, ollama_url):
+def generic_pick(provider, prompt, cfg, prog=None):
+    return providers.llm_json(provider, prompt, PICK_SCHEMA, cfg, "pick", 1500, prog).get("clips", [])
+
+
+def llm_seo(provider, prompt, cfg, api_key, ollama_url, prog=None):
+    if provider in ("claude_code", "openai", "gemini"):
+        return providers.llm_json(provider, prompt, seomod.SEO_SCHEMA, cfg, "seo", 3000, prog)
     if provider == "ollama":
         return ollama_json(prompt, cfg["ollama_model"], ollama_url, seomod.SEO_SCHEMA, 1400,
-                           cfg.get("ollama_keep_alive", "10m"))
-    return claude_json(prompt, cfg["claude_model"], api_key, seomod.SEO_SCHEMA, "submit_seo", 3000)
+                           cfg.get("ollama_keep_alive", "10m"), prog=prog, kind="seo")
+    return claude_json(prompt, cfg["claude_model"], api_key, seomod.SEO_SCHEMA, "submit_seo", 3000, prog=prog,
+                       kind="seo")
 
 
 # ------------------------------------------------------------------ length handling
@@ -379,12 +442,10 @@ def pick_clips(words, duration, audio_path, options, cfg, api_key="", ollama_url
     min_len, max_len = LENGTHS.get(options.get("clip_length", "auto"), LENGTHS["auto"])
     max_len = min(max_len, duration)
     min_len = min(min_len, max_len)
-    provider = options.get("ai_provider") or cfg.get("ai_provider", "claude")
-    if provider == "heuristic":
-        provider = "basic"
+    provider = providers.canon(options.get("ai_provider") or cfg.get("ai_provider", "claude_api"))
     profile = energy_profile(audio_path) if audio_path else None
     cb(0.0, "Scanning…")
-    llm = provider in ("claude", "ollama")
+    llm = provider in providers.LLM
     notes = []
 
     # --- pick pass: ~12 minute time windows (1 minute overlap); only windows with almost no words skip the LLM
@@ -413,7 +474,9 @@ def pick_clips(words, duration, audio_path, options, cfg, api_key="", ollama_url
     trends = seomod.trend_prompt(sugg)
     for wi, (w, sp) in enumerate(zip(wins, sparse_win)):
         label = f"Scanning part {wi + 1} of {len(wins)}…"
-        cb(0.5 * wi / len(wins), label)
+        lo, span = 0.66 * wi / len(wins), 0.66 / len(wins)
+        cb(lo, label)
+        live = lambda f, txt, lo=lo, span=span, label=label: cb(lo + span * f, f"{label.rstrip('…')} · {txt}")
         ws = win_sents(w)
         if sp:
             got = [c for c in energy_all if c["start"] >= w[0] - 1 and c["end"] <= w[1] + 1]
@@ -423,13 +486,15 @@ def pick_clips(words, duration, audio_path, options, cfg, api_key="", ollama_url
             prompt = build_prompt(ws, n, min_len, max_len, trends, ctx)
             try:
                 if provider == "ollama":
-                    got = ollama_pick(prompt, cfg["ollama_model"], ollama_url, cfg.get("ollama_keep_alive", "10m"))
+                    got = ollama_pick(prompt, cfg["ollama_model"], ollama_url, cfg.get("ollama_keep_alive", "10m"), live)
+                elif provider == "claude_api":
+                    got = claude_pick(prompt, cfg["claude_model"], api_key, live)
                 else:
-                    got = claude_pick(prompt, cfg["claude_model"], api_key)
+                    got = generic_pick(provider, prompt, cfg, live)
                 got = [dict(c, source="llm") for c in got]
             except LlmSoftError as e:
                 notes.append(f"part {wi + 1}: {e}")
-                cb(0.5 * (wi + 1) / len(wins), f"{label} ({provider} failed, used Basic for this part)")
+                cb(0.66 * (wi + 1) / len(wins), f"{label} ({provider} failed, used Basic for this part)")
                 got = [dict(c, source="heuristic", reason=c["reason"] + " (Basic fallback: AI call failed.)")
                        for c in heuristic_pick(ws, n, min_len, max_len, profile)]
         raw += got
@@ -478,7 +543,8 @@ def pick_clips(words, duration, audio_path, options, cfg, api_key="", ollama_url
             try:
                 def ask(extra=""):
                     return llm_seo(provider, seo_prompt(video_title, c["hook"], speech, "neutral", None, ctx,
-                                                        trend_txt, c["topic"]) + extra, cfg, api_key, ollama_url)
+                                                        trend_txt, c["topic"]) + extra, cfg, api_key, ollama_url,
+                                   seo_prog(rank) if provider == "ollama" else None)
 
                 def norm(r):
                     return seomod.normalize_seo(r, c["topic"] or f"Moment at {ts(c)}", c["hook"],
@@ -499,17 +565,22 @@ def pick_clips(words, duration, audio_path, options, cfg, api_key="", ollama_url
         return basic_for(rank, c), None
 
     total = len(final)
-    if provider == "claude":
+
+    def seo_prog(rank):
+        return lambda f, txt: cb(0.66 + 0.34 * (rank + f) / total,
+                                 f"Writing titles & SEO {rank + 1} of {total} · {txt}")
+
+    if provider in ("claude_api", "openai", "gemini"):
         with ThreadPoolExecutor(max_workers=4) as ex:
             futs = [ex.submit(seo_one, r, c) for r, c in enumerate(final)]
             for r, f in enumerate(futs):
                 sv, note = f.result()
                 final[r]["seo"] = sv
                 done[0] += 1
-                cb(0.5 + 0.5 * done[0] / total, f"Writing titles & SEO {done[0]} of {total}…")
+                cb(0.66 + 0.34 * done[0] / total, f"Writing titles & SEO {done[0]} of {total}…")
     else:
         for r, c in enumerate(final):
-            cb(0.5 + 0.5 * r / total, f"Writing titles & SEO {r + 1} of {total}…")
+            cb(0.66 + 0.34 * r / total, f"Writing titles & SEO {r + 1} of {total}…")
             sv, note = seo_one(r, c)
             c["seo"] = sv
             avoid.add((c.get("topic") or "").lower())
@@ -523,8 +594,8 @@ def pick_clips(words, duration, audio_path, options, cfg, api_key="", ollama_url
                 sv["selected_title"] = k  # no two clips of a project share a title
                 break
         used_titles.add(seomod.strip_tags(sv["titles"][sv["selected_title"]]["text"]).lower())
-        c["title"] = seomod.strip_tags(sv["titles"][sv["selected_title"]]["text"])[:80]
-        c["hook"] = seomod.strip_tags(sv["titles"][0]["text"])[:80]
+        c["title"] = seomod.clean_title(sv["titles"][sv["selected_title"]]["text"])[:80]
+        c["hook"] = seomod.clean_title(sv["titles"][0]["text"])[:80]
         c["hashtags"] = sv["hashtags"][:6]
         c["description"] = sv["description"].split("\n\n")[0][:300]
         if not c["reason"] or c.get("source") == "energy":
@@ -541,7 +612,8 @@ def regenerate_seo(clip_title, hook, transcript_text, tone, language, provider, 
     meta = video_meta or {}
     anchors = seomod.context_tags(project_title, meta)
     generic = seomod.generic_tags(meta)
-    if provider in ("basic", "heuristic"):
+    provider = providers.canon(provider)
+    if provider == "basic":
         out = seomod.basic_seo(clip_title, hook, transcript_text, trend_fetch, project_title=project_title, meta=meta)
         out.pop("_topic", None)
         return out

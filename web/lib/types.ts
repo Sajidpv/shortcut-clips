@@ -51,11 +51,11 @@ export type ProjectStatus = "queued" | "downloading" | "transcribing" | "analyzi
 export interface Project {
   id: string; youtube_url: string; title: string; thumbnail_url: string | null;
   duration_s: number; status: ProjectStatus; step: string | null; progress: number;
-  error: string | null; error_code?: string | null; created_at: number | string; clip_count: number;
+  error: string | null; error_code?: string | null; elapsed_s?: number; eta_s?: number | null; tasks?: { id: string; label: string; progress: number; detail?: string | null }[]; created_at: number | string; clip_count: number;
 }
 export interface NewProjectBody {
   url: string; clip_length: "15-30" | "30-60" | "60-90" | "auto"; max_clips: number;
-  language: string; ai_provider?: "claude" | "ollama" | "basic";
+  language: string; ai_provider?: ProviderId;
 }
 export interface TranscriptWord { i: number; w: string; s: number; e: number }
 export interface Transcript { language: string; words: TranscriptWord[] }
@@ -80,11 +80,11 @@ export interface BrandKit {
 export type AssetKind = "music" | "logo" | "broll" | "sticker" | "sfx";
 export interface Asset { id: string; kind: AssetKind; name: string; url: string; duration_s: number | null; license_note: string | null }
 export interface Settings {
-  ai_provider: ProviderId; claude_model: string; ollama_model: string; whisper_model: string;
+  ai_provider: ProviderId; claude_model: string; ollama_model: string; openai_model?: string; gemini_model?: string; openai_key_set?: boolean; gemini_key_set?: boolean; whisper_model: string;
   default_template: string; default_brand_kit_id: string | null; anthropic_key_set: boolean;
   anthropic_api_key?: string;
 }
-export type ProviderId = "claude" | "ollama" | "basic";
+export type ProviderId = "basic" | "ollama" | "claude_api" | "claude_code" | "openai" | "gemini" | "claude";
 export type ProviderInfo = boolean | string | { available?: boolean; ok?: boolean; reason?: string | null };
 export interface Health { ok: boolean; ffmpeg: boolean | string; whisper_models: string[]; ollama_up: boolean; anthropic_key_set: boolean; ollama_models?: string[]; ollama_model_ready?: boolean; providers_available?: Partial<Record<ProviderId, ProviderInfo>> | ProviderId[] }
 export interface FontInfo { id: string; name: string }

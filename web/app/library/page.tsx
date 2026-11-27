@@ -1,6 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
 import { Image as ImageIcon, Music, Trash2, Upload } from "lucide-react";
+import { confirmAction } from "@/components/Confirm";
 import { api, mediaUrl } from "@/lib/api";
 import { Button, Empty, ErrorBox, PageHeader, toast, useAsync } from "@/components/ui";
 import type { AssetKind } from "@/lib/types";
@@ -23,9 +24,9 @@ export default function LibraryPage() {
     setBusy(false); reload();
   }
   return (
-    <div className="mx-auto max-w-5xl p-6 md:p-10">
+    <div className="mx-auto max-w-5xl p-4 sm:p-6 md:p-10">
       <PageHeader title="Library" sub="Music, logos, stickers and b-roll you can use in any clip." />
-      <div className="mb-5 flex gap-1 border-b border-line" role="tablist">
+      <div className="mb-5 flex gap-1 overflow-x-auto border-b border-line" role="tablist">
         {TABS.map(([k, l]) => <button key={k} role="tab" aria-selected={kind === k} onClick={() => setKind(k)} className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${kind === k ? "border-accent text-accent" : "border-transparent text-muted hover:text-fg"}`}>{l}</button>)}
       </div>
       <div onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={(e) => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files); }}
@@ -42,9 +43,9 @@ export default function LibraryPage() {
         {data?.map((a) => (
           <li key={a.id} className="rounded-xl border border-line bg-surface p-3">
             {kind === "music" ? (
-              <div className="flex items-center gap-3"><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{a.name}</p><p className="text-xs text-muted">{a.duration_s ? `${Math.round(a.duration_s)}s` : ""} {a.license_note}</p></div>
+              <div className="flex flex-wrap items-center gap-3"><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{a.name}</p><p className="text-xs text-muted">{a.duration_s ? `${Math.round(a.duration_s)}s` : ""} {a.license_note}</p></div>
                 {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-                <audio controls preload="none" src={mediaUrl(a.url) || ""} className="h-8 w-56" /></div>
+                <audio controls preload="none" src={mediaUrl(a.url) || ""} className="h-8 w-full sm:w-56" /></div>
             ) : kind === "broll" ? (
               // eslint-disable-next-line jsx-a11y/media-has-caption
               <video src={mediaUrl(a.url) || ""} controls preload="metadata" className="h-28 w-full rounded bg-black object-cover" />
@@ -52,7 +53,7 @@ export default function LibraryPage() {
               <div className="grid h-28 place-items-center rounded bg-surface2">{/* eslint-disable-next-line @next/next/no-img-element */}<img src={mediaUrl(a.url) || ""} alt={a.name} className="max-h-full max-w-full object-contain" /></div>
             )}
             {kind !== "music" && <p className="mt-2 truncate text-xs text-muted">{a.name}</p>}
-            <Button size="sm" variant="danger" className="mt-2" aria-label={`Delete ${a.name}`} onClick={async () => { if (!confirm(`Delete ${a.name}?`)) return; await api.deleteAsset(a.id).catch((e) => toast(e.message, { kind: "error" })); reload(); }}><Trash2 size={14} /> Delete</Button>
+            <Button size="sm" variant="danger" className="mt-2" aria-label={`Delete ${a.name}`} onClick={async () => { if (!(await confirmAction({ title: `Delete ${a.name}?`, body: "Clips using this file will lose it. This cannot be undone.", destructive: true }))) return; await api.deleteAsset(a.id).catch((e) => toast(e.message, { kind: "error" })); reload(); }}><Trash2 size={14} /> Delete</Button>
           </li>
         ))}
       </ul>

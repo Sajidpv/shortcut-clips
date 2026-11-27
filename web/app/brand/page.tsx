@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { Palette, Plus, Star, Trash2 } from "lucide-react";
+import { confirmAction } from "@/components/Confirm";
 import { api } from "@/lib/api";
 import { Button, Chip, ColorInput, Empty, ErrorBox, Field, inputCls, PageHeader, toast, useAsync } from "@/components/ui";
 import type { BrandKit, Platform } from "@/lib/types";
@@ -13,7 +14,7 @@ export default function BrandPage() {
   const [selId, setSelId] = useState<string | null>(null);
   const sel = kits.data?.find((k) => k.id === selId) || kits.data?.[0] || null;
   return (
-    <div className="mx-auto max-w-5xl p-6 md:p-10">
+    <div className="mx-auto max-w-5xl p-4 sm:p-6 md:p-10">
       <PageHeader title="Brand kits" sub="Handle, logo, fonts and colours applied to every clip." right={<Button variant="primary" onClick={async () => { const k = await api.createBrandKit({ name: "New kit", handle: "@handle", platform: "youtube" }).catch((e) => { toast(e.message, { kind: "error" }); return null; }); if (k) { setSelId(k.id); kits.reload(); } }}><Plus size={16} /> New kit</Button>} />
       {kits.error && <ErrorBox message={kits.error} onRetry={kits.reload} />}
       {kits.loading && <div className="skeleton h-64 rounded-xl" />}
@@ -52,7 +53,7 @@ function KitEditor({ kit, logos, music, templates, onChanged, onDeleted }: { kit
         <Button type="submit" variant="primary">Save kit</Button>
         {saved && <Chip tone="ok">Saved</Chip>}
         <Button type="button" disabled={k.is_default} onClick={async () => { await api.patchBrandKit(k.id, { is_default: true }).catch((e) => toast(e.message, { kind: "error" })); onChanged(); }}><Star size={14} /> {k.is_default ? "Default kit" : "Set as default"}</Button>
-        <Button type="button" variant="danger" className="ml-auto" onClick={async () => { if (!confirm("Delete this brand kit?")) return; await api.deleteBrandKit(k.id).catch((e) => toast(e.message, { kind: "error" })); onDeleted(); }}><Trash2 size={14} /> Delete</Button>
+        <Button type="button" variant="danger" className="ml-auto" onClick={async () => { if (!(await confirmAction({ title: "Delete this brand kit?", body: "Clips that used it keep their settings.", destructive: true }))) return; await api.deleteBrandKit(k.id).catch((e) => toast(e.message, { kind: "error" })); onDeleted(); }}><Trash2 size={14} /> Delete</Button>
       </div>
     </form>
   );

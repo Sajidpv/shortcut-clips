@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from . import assets, db, jobs, paths, settings
 from .pipeline import download as dl
 from .pipeline import overlay, pick, transcribe
+from .pipeline import providers as providers_mod
 from .pipeline import render as render_mod
 from .pipeline import seo as seomod
 from .pipeline import captions as capmod
@@ -25,6 +26,7 @@ from .spec import deep_merge, get_template, load_templates
 @asynccontextmanager
 async def lifespan(app):
     db.init()
+    jobs.repair_clip_titles()
     assets.ensure_bundled_music()
     jobs.start()
     yield
@@ -67,9 +69,25 @@ def err(code, msg, error_code=None, fix=None):
 
 def check_provider(prov: str):
     """Preflight: raise a 400 with error_code + fix hint when the provider can't run."""
-    if prov == "claude" and not settings.anthropic_key():
+    prov = providers_mod.canon(prov)
+    if prov not in providers_mod.ALL:
+        err(400, f"Unknown AI provider '{prov}'.")
+    if prov == "claude_api" and not settings.anthropic_key():
         err(400, "No Anthropic API key set. Add ANTHROPIC_API_KEY in Settings, or choose Basic (no AI).",
             "provider_not_ready", {"item": "claude", "action": "set_key"})
+    if prov == "openai" and not settings.openai_key():
+        err(400, "No OpenAI API key set. Add OPENAI_API_KEY in Settings, or choose Basic (no AI).",
+            "provider_not_ready", {"item": "openai", "action": "set_key"})
+    if prov == "gemini" and not settings.gemini_key():
+        err(400, "No Gemini API key set. Add GEMINI_API_KEY in Settings (free key from Google AI Studio), or choose "
+                 "Basic (no AI).", "provider_not_ready", {"item": "gemini", "action": "set_key"})
+    if prov == "claude_code":
+        if not providers_mod.find_claude_bin():
+            err(400, "Claude Code isn't installed. Install it with: npm install -g @anthropic-ai/claude-code, or "
+                     "choose another provider.", "provider_not_ready", {"item": "claude_code", "action": "install_help"})
+        if settings.claude_code_status() == "not_signed_in":
+            err(400, "Claude Code isn't signed in. Run `claude` once in Terminal to sign in.", "provider_not_ready",
+                {"item": "claude_code", "action": "sign_in"})
     if prov == "ollama":
         st = settings.ollama_status()
         if not st["up"]:
@@ -102,7 +120,7 @@ def health():
     ost = settings.ollama_status()
     up = ost["up"]
     return {"whisper_engines_available": transcribe.engines_available(),
-            "encoders_available": render_mod.encoders_available(), "providers_available": av, "ok": True, "ffmpeg": Path(paths.FFMPEG).exists(), "whisper_models": whisper_models(),
+            "encoders_available": render_mod.encoders_available(), "providers_available": av, "provider_labels": providers_mod.LABELS, "ok": True, "ffmpeg": Path(paths.FFMPEG).exists(), "whisper_models": whisper_models(),
             "ollama_up": up, "ollama_models": ost["models"], "ollama_model_ready": ost["ready"], "anthropic_key_set": bool(settings.anthropic_key())}
 
 
@@ -113,14 +131,17 @@ def get_settings():
 
 @app.put("/settings")
 def put_settings(body: dict):
-    if body.get("ai_provider") not in (None, "claude", "ollama", "basic"):
-        err(400, "ai_provider must be 'claude', 'ollama' or 'basic'.")
+    if body.get("ai_provider") not in (None, *providers_mod.ALL, "claude"):
+        err(400, "ai_provider must be one of: " + ", ".join(providers_mod.ALL) + ".")
     if body.get("whisper_model") not in (None, *transcribe.MODELS):
         err(400, "Unknown whisper model.")
     if body.get("whisper_engine") not in (None, "auto", "mlx", "faster"):
         err(400, "whisper_engine must be auto, mlx or faster.")
     if body.get("encoder") not in (None, "auto", "videotoolbox", "x264"):
         err(400, "encoder must be auto, videotoolbox or x264.")
+    for mk in ("claude_code_model", "openai_model", "gemini_model", "claude_model", "ollama_model"):
+        if mk in body and not (isinstance(body[mk], str) and body[mk].strip()):
+            err(400, f"{mk} must be a non-empty string.")
     ka = body.get("ollama_keep_alive")
     if ka is not None and not re.fullmatch(r"-?\d+(s|m|h)?", str(ka)):
         err(400, "ollama_keep_alive must look like 10m, 300s or 1h.")
@@ -142,11 +163,26 @@ def fonts():
 
 
 # ------------------------------------------------------------------ projects
+def _timing(p):
+    """elapsed_s / eta_s from the measured progress rate (eta only while running and past the first few %)."""
+    import time
+    st = p.get("started_at")
+    if not st:
+        return {"elapsed_s": 0, "eta_s": None}
+    end = p.get("finished_at") or time.time()
+    el = max(0.0, end - st)
+    prog = p.get("progress") or 0.0
+    running = p["status"] not in ("ready", "error", "cancelled", "queued")
+    eta = round(el * (1 - prog) / prog) if running and prog > 0.03 and el > 2 else None
+    return {"elapsed_s": round(el, 1), "eta_s": eta}
+
+
 def project_json(p):
     n = db.one("SELECT COUNT(*) c FROM clips WHERE project_id=?", (p["id"],))["c"]
     return {"id": p["id"], "youtube_url": p["youtube_url"], "title": p["title"], "thumbnail_url": p["thumbnail_url"],
             "duration_s": p["duration_s"], "status": p["status"], "step": p["step"], "progress": p["progress"],
-            "error": p["error"], "error_code": p.get("error_code", ""), "created_at": p["created_at"], "clip_count": n}
+            "error": p["error"], "error_code": p.get("error_code", ""), "created_at": p["created_at"], "clip_count": n,
+            "tasks": json.loads(p.get("tasks") or "[]"), **_timing(p)}
 
 
 def get_project(pid):
@@ -168,8 +204,8 @@ def create_project(body: dict):
     if not isinstance(mc, int) or not 1 <= mc <= 20:
         err(400, "max_clips must be between 1 and 20.")
     prov = body.get("ai_provider")
-    if prov not in (None, "claude", "ollama", "basic"):
-        err(400, "ai_provider must be 'claude', 'ollama' or 'basic'.")
+    if prov not in (None, *providers_mod.ALL, "claude"):
+        err(400, "ai_provider must be one of: " + ", ".join(providers_mod.ALL) + ".")
     check_provider(prov or settings.get_settings()["ai_provider"])
     pid = db.new_id()
     opts = {"clip_length": cl, "max_clips": mc, "language": body.get("language", "auto"), "ai_provider": prov}
@@ -189,16 +225,19 @@ def project(pid: str):
 
 
 async def sse(getter, terminal):
-    last = None
+    """Polls every 0.5 s; emits on change and at least once per second (heartbeat with fresh elapsed/eta)."""
+    import time
+    last, last_t = None, 0.0
     while True:
         try:
             cur = getter()
         except Exception:
             break
         s = json.dumps(cur)
-        if s != last:
+        now = time.time()
+        if s != last or now - last_t >= 1.0:
             yield f"data: {s}\n\n"
-            last = s
+            last, last_t = s, now
         if cur["status"] in terminal:
             break
         await asyncio.sleep(0.5)
@@ -230,8 +269,8 @@ def retry_project(pid: str, body: dict | None = None):
     p = get_project(pid)
     prov = (body or {}).get("ai_provider")
     if prov is not None:
-        if prov not in ("claude", "ollama", "basic"):
-            err(400, "ai_provider must be 'claude', 'ollama' or 'basic'.")
+        if prov not in (*providers_mod.ALL, "claude"):
+            err(400, "ai_provider must be one of: " + ", ".join(providers_mod.ALL) + ".")
         check_provider(prov)
         o = json.loads(p["options"])
         o["ai_provider"] = prov
@@ -324,7 +363,7 @@ def patch_clip(cid: str, body: dict):
     c = get_clip(cid)
     fields = {}
     if "title" in body:
-        fields["title"] = str(body["title"])[:200]
+        fields["title"] = seomod.clean_title(body["title"])[:200]
     if "hook" in body:
         fields["hook"] = str(body["hook"])[:200]
     if "seo" in body or "selected_title" in body:
@@ -341,7 +380,7 @@ def patch_clip(cid: str, body: dict):
                 err(400, "selected_title must be an index 0-4.")
             seo["selected_title"] = st
         fields["seo"] = seo
-        fields["title"] = seomod.strip_tags(seo["titles"][seo["selected_title"]]["text"])
+        fields["title"] = seomod.clean_title(seo["titles"][seo["selected_title"]]["text"])
     if body.get("edit_spec") is not None:
         patch = body["edit_spec"]
         if not isinstance(patch, dict):
@@ -403,6 +442,23 @@ def regenerate_seo(cid: str, body: dict | None = None):
         err(400, str(e))
     db.update("clips", cid, seo=new)
     return new
+
+
+@app.delete("/clips/{cid}")
+def delete_clip(cid: str, force: int = 0):
+    get_clip(cid)
+    busy = db.q("SELECT id FROM renders WHERE clip_id=? AND status IN ('queued','rendering')", (cid,))
+    if busy and not force:
+        err(409, "This clip has an export in progress. Cancel it first (or use ?force=1).")
+    for r in busy:
+        jobs.cancel_render(r["id"])
+    delete_clip_files(cid)
+    for f in (paths.DATA / "projects").glob(f"*/crop_{cid}.json"):
+        f.unlink(missing_ok=True)
+    for f in (paths.DATA / "projects").glob(f"*/faces_{cid}_*.json"):
+        f.unlink(missing_ok=True)
+    db.ex("DELETE FROM clips WHERE id=?", (cid,))
+    return {"ok": True}
 
 
 @app.post("/clips/{cid}/duplicate")
@@ -472,6 +528,49 @@ def list_renders():
 @app.get("/renders/{rid}")
 def one_render(rid: str):
     return render_json(get_render(rid))
+
+
+@app.delete("/renders/{rid}")
+def delete_render(rid: str, force: int = 0):
+    r = get_render(rid)
+    try:
+        _delete_render(r, bool(force))
+    except RenderBusy:
+        err(409, "This export is still rendering. Cancel it first (or use ?force=1).")
+    return {"ok": True}
+
+
+class RenderBusy(Exception):
+    pass
+
+
+def _delete_render(r, force=False):
+    if r["status"] in ("queued", "rendering"):
+        if not force:
+            raise RenderBusy()
+        jobs.cancel_render(r["id"])
+    for ext in ("mp4", "srt"):
+        (paths.DATA / "renders" / f"{r['id']}.{ext}").unlink(missing_ok=True)
+    shutil.rmtree(paths.DATA / "tmp" / r["id"], ignore_errors=True)
+    db.ex("DELETE FROM renders WHERE id=?", (r["id"],))
+
+
+@app.post("/renders/delete")
+def delete_renders(body: dict):
+    deleted, failed = [], []
+    for rid in body.get("ids") or []:
+        r = db.one("SELECT * FROM renders WHERE id=?", (rid,))
+        if not r:
+            failed.append({"id": rid, "reason": "not found"})
+            continue
+        try:
+            _delete_render(r, bool(body.get("force")))
+            deleted.append(rid)
+        except RenderBusy:
+            failed.append({"id": rid, "reason": "still rendering"})
+        except Exception as e:  # noqa: BLE001
+            failed.append({"id": rid, "reason": str(e)[:100]})
+    return {"deleted": deleted, "failed": failed}
 
 
 @app.get("/renders/{rid}/events")
@@ -667,6 +766,15 @@ def setup_ollama_delete(name: str):
 @app.get("/setup/whisper/models")
 def setup_whisper_models():
     return setup_mgr.whisper_models()
+
+
+@app.post("/setup/{provider}/test")
+def setup_provider_test(provider: str, body: dict | None = None):
+    if provider == "claude":
+        return setup_mgr.claude_test((body or {}).get("api_key"))
+    if provider not in ("claude_code", "openai", "gemini"):
+        err(404, "Unknown provider.")
+    return setup_mgr.provider_test(provider, (body or {}).get("api_key"))
 
 
 @app.post("/setup/claude/test")

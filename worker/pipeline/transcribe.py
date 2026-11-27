@@ -20,6 +20,57 @@ MODELS = ["tiny", "base", "small", "medium", "large-v3", "turbo", "tiny.en", "ba
           "large-v2", "large-v3-turbo", "distil-large-v3"]
 
 
+class SmoothProgress:
+    """Turns coarse checkpoints into a steady progress stream. Between real checkpoints it extrapolates with the
+    measured rate (audio seconds per wall second), capped just below where the next checkpoint will land, so the
+    reported value never runs ahead of reality (and never goes backwards)."""
+
+    def __init__(self, cb, dur, tick=0.25, window_s=30.0):
+        import threading
+        self.cb, self.dur, self.tick = cb, max(dur, 1.0), tick
+        self.step = window_s / self.dur  # expected size of one checkpoint step
+        self.rate = 8.0 / self.dur  # initial guess: 8x real time
+        self.last_f, self.last_t, self.shown = 0.0, None, 0.0
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._th = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.last_t = __import__("time").time()
+        self._th.start()
+        return self
+
+    def checkpoint(self, f):
+        import time
+        now = time.time()
+        with self._lock:
+            delta, dt = f - self.last_f, now - self.last_t
+            if delta > 0 and dt > 0.05:
+                r = delta / dt
+                self.rate = r if self.rate is None else 0.5 * self.rate + 0.5 * r
+                self.step = max(delta, 1e-6) if delta > 0 else self.step
+            self.last_f, self.last_t = f, now
+            self.shown = max(self.shown, f)
+            v = self.shown
+        self.cb(v)
+
+    def _run(self):
+        import time
+        while not self._stop.wait(self.tick):
+            with self._lock:
+                import math
+                cap = 0.95 * self.step  # approach (never reach) where the next checkpoint should land
+                x = self.rate * (time.time() - self.last_t)
+                est = min(self.last_f + cap * (1 - math.exp(-x / max(cap, 1e-9))), 0.999)
+                if est <= self.shown:
+                    continue
+                self.shown = est
+            self.cb(est)
+
+    def stop(self):
+        self._stop.set()
+
+
 def mlx_available() -> bool:
     return platform.machine() == "arm64" and importlib.util.find_spec("mlx_whisper") is not None
 
@@ -51,15 +102,20 @@ def _transcribe_faster(pcm, model_name, language, progress_cb, cancelled):
                                       language=None if language in (None, "", "auto") else language)
     dur = max(info.duration, 0.1)
     words = []
-    for seg in segments:
-        if cancelled():
-            raise Cancelled()
-        for w in seg.words or []:
-            t = w.word.strip()
-            if t:
-                words.append({"i": len(words), "w": t, "s": round(w.start, 3), "e": round(w.end, 3)})
-        if progress_cb:
-            progress_cb(min(1.0, seg.end / dur))
+    sp = SmoothProgress(progress_cb, dur, window_s=15.0).start() if progress_cb else None
+    try:
+        for seg in segments:
+            if cancelled():
+                raise Cancelled()
+            for w in seg.words or []:
+                t = w.word.strip()
+                if t:
+                    words.append({"i": len(words), "w": t, "s": round(w.start, 3), "e": round(w.end, 3)})
+            if sp:
+                sp.checkpoint(min(1.0, seg.end / dur))
+    finally:
+        if sp:
+            sp.stop()
     return words, info.language
 
 
@@ -71,6 +127,8 @@ def _transcribe_mlx(pcm, model_name, language, progress_cb, cancelled):
     mt = sys.modules["mlx_whisper.transcribe"]  # the package attribute of that name is the function
     dur = max(len(pcm) / 16000.0, 0.1)
     real_tqdm = mt.tqdm
+
+    sp = SmoothProgress(progress_cb, dur).start() if progress_cb else None
 
     class Progress:  # mlx_whisper reports progress through tqdm; use it for progress + cancellation
         def __init__(self, *a, **k):
@@ -87,8 +145,8 @@ def _transcribe_mlx(pcm, model_name, language, progress_cb, cancelled):
             self.n += n
             if cancelled():
                 raise Cancelled()
-            if progress_cb:
-                progress_cb(min(1.0, self.n / self.total))
+            if sp:
+                sp.checkpoint(min(1.0, self.n / self.total))
 
         def close(self):
             pass
@@ -100,6 +158,8 @@ def _transcribe_mlx(pcm, model_name, language, progress_cb, cancelled):
                                    condition_on_previous_text=False, verbose=None)
     finally:
         mt.tqdm = real_tqdm
+        if sp:
+            sp.stop()
     words = []
     for seg in r.get("segments", []):
         for w in seg.get("words", []) or []:

@@ -133,7 +133,7 @@ export function Select<T extends string>({ value, onChange, options, label }: { 
 }
 
 export function Progress({ value }: { value: number }) {
-  return <div className="h-1.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}><div className="h-full rounded-full bg-accent transition-all" style={{ width: `${Math.round(value * 100)}%` }} /></div>;
+  return <div className="h-1.5 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}><div className="h-full rounded-full bg-accent transition-[width] duration-[400ms] ease-linear" style={{ width: `${Math.round(value * 100)}%` }} /></div>;
 }
 
 /** Small async data hook. */

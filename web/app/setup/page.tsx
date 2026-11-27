@@ -11,7 +11,7 @@ import { CopyButton } from "@/components/Seo";
 import type { SetupItem, TaskKind } from "@/lib/types";
 
 const TASK: Record<string, TaskKind> = { whisper: "whisper_download", ytdlp: "ytdlp_update", face_model: "face_model_download", music: "music_generate", ollama: "ollama_pull" };
-const LABEL: Record<string, string> = { ok: "Ready", missing: "Missing", error: "Error", outdated: "Update available", downloading: "Downloading", invalid: "Invalid key", not_installed: "Not installed", not_running: "Not running", model_missing: "Model missing" };
+const LABEL: Record<string, string> = { ok: "Ready", missing: "Missing", error: "Error", outdated: "Update available", downloading: "Downloading", invalid: "Invalid key", not_signed_in: "Sign in needed", not_installed: "Not installed", not_running: "Not running", model_missing: "Model missing" };
 
 function Icon({ s }: { s: string }) {
   if (s === "ok") return <Check className="text-ok" size={18} />;
@@ -35,7 +35,7 @@ export default function SetupPage() {
     setSaving(false);
   }
   return (
-    <div className="mx-auto max-w-4xl space-y-6 p-6 md:p-10">
+    <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6 md:p-10">
       <PageHeader title="Setup" sub="Everything Shortcut Clips needs, checked and fixable from here."
         right={<Button onClick={() => void refresh()}><RefreshCw size={14} /> Check again</Button>} />
       {error && <ErrorBox message={error} onRetry={() => void refresh()} />}
@@ -67,11 +67,11 @@ function Row({ it, model, whisperModel, engine, onChanged }: { it: SetupItem; mo
   const [help, setHelp] = useState(false);
   const has = (a: string) => it.actions.includes(a);
   const status = running && it.status !== "ok" ? "downloading" : it.status;
-  const taskBtn = (label: string, k: TaskKind, m?: string, e?: string, v: "primary" | "outline" = "primary") => <TaskButton kind={k} model={m} engine={e} label={label} variant={v} testId={`act-${it.id}`} />;
+  const taskBtn = (label: string, k: TaskKind, m?: string, e?: string, v: "primary" | "outline" = "primary") => <TaskButton kind={k} model={m} engine={e} label={label} variant={v} testId={`act-${it.id}`} confirm={k === "ytdlp_update" ? { title: "Update the YouTube downloader?", body: "This runs pip install -U yt-dlp in the app's environment.", confirmLabel: "Update", skipKey: "ytdlp_update" } : undefined} />;
 
   async function test() {
     setBusy(true);
-    try { const r = await api.claudeTest(key || undefined); if (r.ok) { toast(`Claude works (${r.model || "ok"}). Key saved.`); setKey(""); } else toast(r.error || "Key rejected", { kind: "error" }); onChanged(); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
+    try { const r = await api.providerTest(it.id === "claude" ? "claude" : it.id, key || undefined); if (r.ok) { toast(`Claude works (${r.model || "ok"}). Key saved.`); setKey(""); } else toast(r.error || "Key rejected", { kind: "error" }); onChanged(); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
     setBusy(false);
   }
   return (
@@ -92,9 +92,11 @@ function Row({ it, model, whisperModel, engine, onChanged }: { it: SetupItem; mo
             {has("generate") && taskBtn("Generate music", "music_generate")}
             {has("pull") && taskBtn(`Download ${model}`, "ollama_pull", model)}
             {has("start") && <Button size="sm" variant="primary" disabled={busy} onClick={async () => { setBusy(true); try { await api.ollamaStart(); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } setBusy(false); onChanged(); }}><Play size={14} /> Start Ollama</Button>}
+            {it.id === "claude_code" && it.status === "not_signed_in" && <span className="text-xs text-muted">Run <code className="rounded bg-surface2 px-1">claude</code> once in Terminal to sign in, then check again.</span>}
+            {it.id === "claude_code" && it.status === "not_installed" && <span className="flex flex-wrap items-center gap-2 text-xs"><code className="rounded bg-surface2 px-1.5 py-0.5">npm install -g @anthropic-ai/claude-code</code><CopyButton label="Copy" text="npm install -g @anthropic-ai/claude-code" /></span>}
             {has("install_help") && <Button size="sm" onClick={() => setHelp(!help)}>How to install</Button>}
-            {(has("set_key") || has("test")) && <>
-              <input type="password" autoComplete="off" aria-label="Anthropic API key" placeholder={it.status === "ok" ? "Enter a new key to replace" : "sk-ant-..."} value={key} onChange={(e) => setKey(e.target.value)} className={`${inputCls} !w-60`} />
+            {(has("set_key") || has("test")) && ["claude", "openai", "gemini"].includes(it.id) && <>
+              <input type="password" autoComplete="off" aria-label="Anthropic API key" placeholder={it.status === "ok" ? "Enter a new key to replace" : "sk-ant-..."} value={key} onChange={(e) => setKey(e.target.value)} className={`${inputCls} !w-full sm:!w-60`} />
               <Button size="sm" variant={key ? "primary" : "outline"} disabled={busy || !key} onClick={test}>{busy ? <Spinner className="!h-3.5 !w-3.5" /> : null} Test &amp; save</Button></>}
           </div>
         )}

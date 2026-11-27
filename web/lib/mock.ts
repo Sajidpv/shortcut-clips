@@ -83,7 +83,10 @@ function seed(): DB {
       { id: pid, youtube_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "How I Built a 7-Figure Company With 5 People", thumbnail_url: null, duration_s: 1260, status: "ready", step: null, progress: 1, error: null, created_at: Math.floor(Date.now() / 1000) - 3600, clip_count: clips.length },
       { id: "p_err", youtube_url: "https://www.youtube.com/watch?v=abc123def45", title: "A 36 minute podcast episode", thumbnail_url: null, duration_s: 2160, status: "error", step: "analyzing", progress: 0.9, error: "Ollama model qwen2.5:7b is not downloaded. Run: ollama pull qwen2.5:7b", error_code: "provider_failed", created_at: Math.floor(Date.now() / 1000) - 600, clip_count: 0 },
     ],
-    clips: {}, renders: [],
+    clips: {}, renders: [
+      { id: "r_seed1", clip_id: "c1", status: "done", progress: 1, output_url: null, srt_url: "/api/media/renders/r_seed1.srt", error: null, created_at: Math.floor(Date.now() / 1000) - 600, _t0: 0 },
+      { id: "r_seed2", clip_id: "c2", status: "error", progress: 0.4, output_url: null, srt_url: null, error: "ffmpeg exited with code 1 while compositing the overlay track", created_at: Math.floor(Date.now() / 1000) - 900, _t0: 0 },
+    ],
     kits: [{ id: "bk1", name: "Default kit", handle: "@shortcutclips", platform: "youtube", logo_asset_id: "a_logo1", fonts: ["Anton"], colors: ["#C6FF3D", "#FFFFFF"], defaults: { captions: { template_id: "bold_pop" } as never, handle: { enabled: true, text: "@shortcutclips" } as never }, is_default: true }],
     assets: [
       { id: "a_m1", kind: "music", name: "Calm Drive.mp3", url: "/api/media/assets/music/calm.mp3", duration_s: 92, license_note: "CC0" },
@@ -91,7 +94,7 @@ function seed(): DB {
       { id: "a_logo1", kind: "logo", name: "logo.png", url: "/api/media/assets/logo/logo.png", duration_s: null, license_note: null },
       { id: "a_s1", kind: "sticker", name: "arrow.png", url: "/api/media/assets/sticker/arrow.png", duration_s: null, license_note: null },
     ],
-    settings: { ai_provider: "claude", claude_model: "claude-sonnet-5-5", ollama_model: "qwen2.5:7b", whisper_model: "small", default_template: "bold_pop", default_brand_kit_id: "bk1", anthropic_key_set: true },
+    settings: { ai_provider: "claude_api", openai_model: "gpt-4.1-mini", gemini_model: "gemini-2.5-flash", claude_model: "claude-sonnet-5-5", ollama_model: "qwen2.5:7b", whisper_model: "small", default_template: "bold_pop", default_brand_kit_id: "bk1", anthropic_key_set: true },
     t0: {}, n: 10,
   };
   for (const c of clips) {
@@ -101,7 +104,7 @@ function seed(): DB {
 }
 
 let db: DB | null = null;
-const KEY = "sc_mock_db_v2";
+const KEY = "sc_mock_db_v3";
 function load(): DB {
   if (db) return db;
   try { const s = localStorage.getItem(KEY); if (s) { db = JSON.parse(s); return db!; } } catch {}
@@ -113,9 +116,11 @@ function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {
 function tick(p: Project, d: DB): Project {
   const t0 = d.t0[p.id];
   if (t0 && (p.status === "queued" || p.status === "downloading" || p.status === "transcribing" || p.status === "analyzing")) {
-    const el = (Date.now() - t0) / 1000, tot = 5;
-    if (el >= tot) { p.status = "ready"; p.step = null; p.progress = 1; p.clip_count = 6; delete d.t0[p.id]; if (!d.clips.c1 || d.clips.c1.project_id !== p.id) { const cl = mkClips(p.id); cl.forEach((c, i) => { const id = `${p.id}_c${i + 1}`; d.clips[id] = { ...c, id, edit_spec: deepMerge(DEFAULT_SPEC, { start: c.start_s, end: c.end_s, hook: { text: c.hook } }) }; }); } save(); }
-    else { const f = el / tot; p.status = f < 0.3 ? "downloading" : f < 0.6 ? "transcribing" : "analyzing"; p.step = f < 0.3 ? `Downloading video: ${Math.round(f * 3000)} MB of 936 MB · 7.8 MB/s · 0:${String(Math.round(10 - f * 30)).padStart(2, "0")} left` : p.status; p.progress = f; }
+    const el = (Date.now() - t0) / 1000, tot = 9;
+    if (el >= tot) { p.status = "ready"; p.step = null; p.progress = 1; p.tasks = undefined; p.clip_count = 6; delete d.t0[p.id]; if (!d.clips.c1 || d.clips.c1.project_id !== p.id) { const cl = mkClips(p.id); cl.forEach((c, i) => { const id = `${p.id}_c${i + 1}`; d.clips[id] = { ...c, id, edit_spec: deepMerge(DEFAULT_SPEC, { start: c.start_s, end: c.end_s, hook: { text: c.hook } }) }; }); } save(); }
+    else { const f = Math.floor(el / 1.8) * 1.8 / tot; p.elapsed_s = Math.floor(el); p.eta_s = Math.max(0, Math.round(tot - el));
+      p.tasks = f >= 0.15 && f < 0.7 ? [{ id: "dl", label: "Downloading video", progress: Math.min(1, f * 2), detail: `${Math.round(f * 600)} MB of 936 MB · 7.8 MB/s` }, { id: "tr", label: "Transcribing", progress: Math.max(0, f - 0.15), detail: "Speech-to-text on downloaded audio" }] : undefined;
+      p.status = f < 0.3 ? "downloading" : f < 0.6 ? "transcribing" : "analyzing"; p.step = f < 0.3 ? `Downloading video: ${Math.round(f * 3000)} MB of 936 MB · 7.8 MB/s · 0:${String(Math.round(10 - f * 30)).padStart(2, "0")} left` : p.status; p.progress = f; }
   }
   return p;
 }
@@ -173,10 +178,13 @@ function mockSetup(d: DB): SetupState {
     { id: "face_model", label: "Face detection model", status: m.face ? "ok" : "missing", actions: m.face ? [] : ["download"] },
     { id: "claude", label: "Claude API", status: d.settings.anthropic_key_set ? "ok" : "missing", detail: d.settings.anthropic_key_set ? "key set" : undefined, actions: ["set_key", "test"] },
     { id: "ollama", label: "Ollama (local AI)", status: os, detail: d.settings.ollama_model, actions: os === "ok" ? [] : os === "not_installed" ? ["install_help"] : os === "not_running" ? ["start"] : ["pull"], progress: pull?.progress ?? 0 },
+    { id: "claude_code", label: "Claude Code (your Claude plan)", status: "ok", detail: "2.0.1 · signed in", actions: [] },
+    { id: "openai", label: "ChatGPT / OpenAI API", status: "missing", actions: ["set_key", "test"] },
+    { id: "gemini", label: "Google Gemini API", status: "missing", actions: ["set_key", "test"] },
     { id: "music", label: "Bundled music", status: m.music ? "ok" : "missing", actions: m.music ? [] : ["generate"] },
   ];
-  const ready: ProviderId[] = ["basic"];
-  if (d.settings.anthropic_key_set) ready.push("claude");
+  const ready: ProviderId[] = ["basic", "claude_code"];
+  if (d.settings.anthropic_key_set) ready.push("claude_api");
   if (os === "ok") ready.push("ollama");
   return { items, ready_providers: ready, can_start: true };
 }
@@ -257,6 +265,15 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
     const ids = (b.clip_ids as string[]) || [];
     const rs = ids.map((id) => newRender(d, id)); save(); return rs;
   }
+  if (p === "/renders/delete" && M === "POST") {
+    const ids = (b.ids as string[]) || []; d.renders = d.renders.filter((r) => !ids.includes(r.id)); save(); return { deleted: ids, failed: [] };
+  }
+  if (R(/^\/renders\/([^/]+)$/) && M === "DELETE") {
+    const r = d.renders.find((x) => x.id === m![1]); if (!r) throw new Error("Render not found");
+    if ((r.status === "rendering" || r.status === "queued") && !q.get("force")) throw new Error("Render is in progress");
+    d.renders = d.renders.filter((x) => x.id !== m![1]); save(); return { ok: true };
+  }
+  if (R(/^\/clips\/([^/]+)$/) && M === "DELETE") { delete d.clips[m![1]]; save(); return { ok: true }; }
   if (R(/^\/renders\/([^/]+)$/)) { const r = d.renders.find((x) => x.id === m![1]); if (!r) throw new Error("Render not found"); return enrich(d, tickRender(r)); }
   if (p === "/renders") return d.renders.map((r) => enrich(d, tickRender(r)));
   if (R(/^\/brand-kits\/([^/]+)$/)) {
@@ -298,6 +315,7 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
   }
   if (R(/^\/setup\/ollama\/models\/(.+)$/) && M === "DELETE") { ms().installed = ms().installed.filter((n) => n !== decodeURIComponent(m![1])); msave(); return { ok: true }; }
   if (p === "/setup/whisper/models") { mtick(); return Object.entries(ms().whisper).map(([name, downloaded]) => ({ name, engine: "faster-whisper", size_mb: { tiny: 75, base: 145, small: 480, medium: 1500, "large-v3": 3000 }[name] ?? 500, downloaded })); }
+  if (R(/^\/setup\/(openai|gemini)\/test$/)) { const ok = !!b.api_key; return { ok, model: m![1] === "openai" ? "gpt-4.1-mini" : "gemini-2.5-flash", error: ok ? null : "Enter a key to test" }; }
   if (p === "/setup/claude/test") { const ok = !!(b.api_key || d.settings.anthropic_key_set); if (ok && b.api_key) { d.settings.anthropic_key_set = true; save(); } return { ok, model: d.settings.claude_model, error: ok ? null : "No API key set" }; }
   if (p === "/templates") return TEMPLATES;
   if (p === "/fonts") throw new Error("404");

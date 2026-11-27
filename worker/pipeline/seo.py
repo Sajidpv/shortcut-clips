@@ -67,6 +67,21 @@ def norm_keywords(kws, n=10, pad=()) -> list:
     return out[:n]
 
 
+def clean_title(t) -> str:
+    """Card/clip title: no hashtags anywhere, single spaces."""
+    t = re.sub(r"\s*#\w+", "", str(t or ""))
+    return re.sub(r"\s{2,}", " ", t).strip(" -–—:,")
+
+
+def fix_number_title(t: str) -> str:
+    """'5: The Most Chaotic Heist' -> '5 Most Chaotic Heist' (no bare leading 'N:')."""
+    m = re.match(r"^\s*(\d+)\s*[:\-–—]\s*(.+)$", str(t or ""), re.S)
+    if not m:
+        return t
+    rest = re.sub(r"^(the|these|those)\s+", "", m.group(2).strip(), flags=re.I)
+    return f"{m.group(1)} {rest}"
+
+
 def fit_title(text: str, tags: list) -> str:
     """Body + exactly 2 hashtags, total <= 70 chars."""
     body = re.sub(r"(\s*#\w+)+\s*$", "", str(text or "")).strip()
@@ -168,6 +183,7 @@ def normalize_seo(raw, clip_title="", clip_hook="", selected=1, trend_sources=No
                                     "clickbait": f"You Won't Believe This: {base}",
                                     "question": f"Why Does This Matter? {base}",
                                     "number": f"3 Things To Know: {base}"}[st]
+        text = fix_number_title(text)
         tg = [anchors[0], _clip_tag(text, hashtags, anchors, set(gen))] if anchors else title_tags(text, hashtags)
         titles.append({"style": st, "text": fit_title(text, tg)})
     sel = selected if isinstance(selected, int) and 0 <= selected < 5 else 1

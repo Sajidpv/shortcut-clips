@@ -1,5 +1,6 @@
 "use client";
 import { AlertTriangle, Check, Trash2 } from "lucide-react";
+import { confirmAction } from "@/components/Confirm";
 import { api } from "@/lib/api";
 import { findTask, useSetupStore } from "@/lib/setupStore";
 import { Button, Chip, ErrorBox, Spinner, toast, useAsync } from "./ui";
@@ -42,7 +43,7 @@ export function OllamaCard({ current, onUse }: { current: string; onUse: (m: str
             <li key={m.name} className="flex items-center gap-3 py-2.5" data-testid={`installed-${m.name}`}>
               <span className="min-w-0 flex-1 text-sm font-medium">{m.name} <span className="font-normal text-muted">· {(m.size_bytes / 1e9).toFixed(1)} GB</span></span>
               {current === m.name ? <Chip tone="ok">In use</Chip> : <Button size="sm" onClick={() => onUse(m.name)}>Use</Button>}
-              <Button size="sm" variant="danger" aria-label={`Delete ${m.name}`} onClick={async () => { if (!confirm(`Delete ${m.name}?`)) return; try { await api.deleteOllamaModel(m.name); models.reload(); void refresh(); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } }}><Trash2 size={14} /></Button>
+              <Button size="sm" variant="danger" aria-label={`Delete ${m.name}`} onClick={async () => { if (!(await confirmAction({ title: `Delete ${m.name}?`, body: `Frees ${(m.size_bytes / 1e9).toFixed(1)} GB. You can download it again later.`, destructive: true }))) return; try { await api.deleteOllamaModel(m.name); models.reload(); void refresh(); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } }}><Trash2 size={14} /></Button>
             </li>
           ))}
         </ul>

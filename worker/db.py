@@ -47,6 +47,9 @@ def init():
     with _lock, conn() as c:
         c.executescript(SCHEMA)
         pc = [r["name"] for r in c.execute("PRAGMA table_info(projects)")]
+        for col, typ in (("tasks", "TEXT DEFAULT '[]'"), ("started_at", "REAL"), ("finished_at", "REAL")):
+            if col not in pc:
+                c.execute(f"ALTER TABLE projects ADD COLUMN {col} {typ}")
         if "meta" not in pc:
             c.execute("ALTER TABLE projects ADD COLUMN meta TEXT DEFAULT '{}'")
         if "error_code" not in pc:

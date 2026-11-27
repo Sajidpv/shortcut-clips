@@ -3,10 +3,13 @@ import { use, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Check, Download, RotateCcw, X, Film } from "lucide-react";
+import { useSmoothed } from "@/lib/useSmoothed";
+import { confirmAction } from "@/components/Confirm";
 import { plural } from "@/lib/format";
 import { api, mediaUrl, watchProject } from "@/lib/api";
 import { Button, Empty, ErrorBox, inputCls, Progress, Spinner, Thumb, toast, useAsync } from "@/components/ui";
 import { ClipCard } from "@/components/ClipCard";
+import { providerMeta, canon, PROVIDERS } from "@/lib/providers";
 import { TaskButton } from "@/components/SetupBits";
 import { providerStatus } from "@/components/ProviderToggle";
 import type { Health, Project, ProviderId } from "@/lib/types";
@@ -30,7 +33,44 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
   return <Processing project={project} onChange={(p) => { setProject(p); setGen((g) => g + 1); }} />;
 }
 
-const PNAME: Record<ProviderId, string> = { claude: "Claude", ollama: "Local Ollama", basic: "Basic (no AI)" };
+const PNAME = (p: ProviderId) => providerMeta(p).label;
+
+function fmtClock(sec: number) { const s = Math.max(0, Math.round(sec)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }
+
+function SmoothBar({ label, value, detail, active, id, bounds }: { label?: string; value: number; detail?: string | null; active: boolean; id: string; bounds?: number[] }) {
+  const v = useSmoothed(value, active, id, bounds);
+  return (
+    <div className="space-y-1" data-testid="task-progress">
+      {label && <div className="flex justify-between text-xs"><span className="font-medium">{label}</span><span className="tabular-nums text-muted">{Math.round(v * 100)}%</span></div>}
+      <Progress value={v} />
+      {detail && <p className="text-xs text-muted">{detail}</p>}
+    </div>
+  );
+}
+
+function Timer({ project }: { project: Project }) {
+  const [txt, setTxt] = useState("0:00 elapsed");
+  const sync = useRef({ base: 0, eta: null as number | null, at: 0, hasServer: false, t0: 0 });
+  useEffect(() => {
+    const t = Date.now();
+    const c = sync.current;
+    if (!c.t0) c.t0 = t;
+    c.hasServer = project.elapsed_s !== undefined;
+    if (c.hasServer) c.base = (project.elapsed_s as number) * 1000;
+    c.eta = project.eta_s ?? null; c.at = t;
+  }, [project.elapsed_s, project.eta_s, project.progress]);
+  useEffect(() => {
+    const tick = () => {
+      const c = sync.current, now = Date.now();
+      const elapsed = c.hasServer ? (c.base + (now - c.at)) / 1000 : (now - (c.t0 || now)) / 1000;
+      const eta = c.eta !== null && c.at ? c.eta - (now - c.at) / 1000 : null;
+      setTxt(`${fmtClock(elapsed)} elapsed${eta !== null && eta > 0 ? ` · about ${fmtClock(eta)} left` : ""}`);
+    };
+    const h = setInterval(tick, 1000);
+    return () => clearInterval(h);
+  }, []);
+  return <p className="mt-1 text-xs tabular-nums text-muted" data-testid="elapsed">{txt}</p>;
+}
 
 function Processing({ project, onChange }: { project: Project; onChange: (p: Project) => void }) {
   const [health, setHealth] = useState<Health | null>(null);
@@ -46,16 +86,20 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
     return () => clearInterval(h);
   }, [project.progress, project.step]);
   useEffect(() => { if (project.status === "error") { api.health().then(setHealth).catch(() => {}); api.settings().then((st) => { setCur(st.ai_provider); setOllamaModel(st.ollama_model); }).catch(() => {}); } }, [project.status]);
-  const retry = async (prov?: ProviderId) => { setBusy(true); try { onChange(await api.retryProject(project.id, prov)); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } setBusy(false); };
-  const others = (["claude", "ollama", "basic"] as const).filter((p) => p !== cur && providerStatus(health, p).available);
+  const retry = async (prov?: ProviderId) => {
+    if (!(await confirmAction({ title: "Retry this project?", body: "This replaces its clips. Any edits you made to them will be lost.", summary: [`${plural(project.clip_count || 0, "clip")} will be replaced`, prov ? `AI provider: ${PNAME(prov)}` : "Same AI provider", "The downloaded video and transcript are reused"], confirmLabel: "Retry", destructive: true }))) return;
+    setBusy(true); try { onChange(await api.retryProject(project.id, prov)); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } setBusy(false); };
+  const others = PROVIDERS.map((p) => p.id).filter((p) => p !== (cur ? canon(cur) : null) && providerStatus(health, p).available);
   const setupFix = project.status === "error" && (project.error_code === "model_missing" || project.error_code === "provider_not_ready" || /ollama pull/i.test(project.error || ""));
   const providerFailed = project.error_code === "provider_failed";
+  const failed0 = project.status === "error" || project.status === "cancelled";
+  const smooth = useSmoothed(project.progress, !failed0, project.id);
   const stepText = project.step && !/^(queued|downloading|transcribing|analyzing|error|ready)$/.test(project.step) ? project.step : null;
   const idx = STEPS.findIndex(([k]) => k === project.status);
   const failed = project.status === "error" || project.status === "cancelled";
   return (
-    <div className="mx-auto max-w-3xl p-6 md:p-10">
-      <div className="flex gap-5 rounded-2xl border border-line bg-surface p-5">
+    <div className="mx-auto max-w-3xl p-4 sm:p-6 md:p-10">
+      <div className="flex flex-col gap-5 rounded-2xl border border-line bg-surface p-4 sm:flex-row sm:p-5">
         <Thumb src={mediaUrl(project.thumbnail_url)} className="hidden aspect-video w-48 shrink-0 rounded-lg sm:block" />
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-xl font-bold">{project.title}</h1>
@@ -72,8 +116,14 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
               );
             })}
           </div>
-          <div className="mt-4"><Progress value={project.progress} /></div>
-          <p className="mt-1 text-xs text-muted tabular-nums">{Math.round(project.progress * 100)}%</p>
+          <div className="mt-4"><Progress value={smooth} /></div>
+          <p className="mt-1 text-xs text-muted tabular-nums" data-testid="pct">{Math.round(smooth * 100)}%</p>
+          {!failed && <Timer project={project} />}
+          {!failed && (project.tasks?.length ?? 0) > 1 && (
+            <div className="mt-4 space-y-3 rounded-lg border border-line bg-bg p-3" data-testid="parallel-tasks">
+              {project.tasks!.map((t) => <SmoothBar key={t.id} id={`${project.id}:${t.id}`} label={t.label} value={t.progress} detail={t.detail} active bounds={[1]} />)}
+            </div>
+          )}
           {stepText && !failed && <p className="mt-3 text-sm font-medium tabular-nums" data-testid="step-text">{stepText}</p>}
           {stalled && !failed && <p className="mt-1 text-xs text-muted" data-testid="still-working">Still working… large videos can take a while.</p>}
         </div>
@@ -82,13 +132,13 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
         <p className="text-xs text-muted">Retrying reuses the downloaded video and transcript, so it is quick.</p></div>}
       {project.status === "cancelled" && <p className="mt-4 text-sm text-muted">This project was cancelled.</p>}
       <div className="mt-4 flex gap-2">
-        {!failed && <Button onClick={() => api.cancelProject(project.id).then(onChange)}><X size={16} /> Cancel</Button>}
+        {!failed && <Button onClick={async () => { if (await confirmAction({ title: "Cancel processing?", body: "Work done so far will be kept where possible, and you can retry later.", confirmLabel: "Cancel processing", cancelLabel: "Keep going", destructive: true })) onChange(await api.cancelProject(project.id)); }}><X size={16} /> Cancel</Button>}
         {failed && (() => {
           const basicFirst = providerFailed && others.includes("basic");
           return (<>
             {basicFirst && <Button variant="primary" disabled={busy} onClick={() => retry("basic")} data-testid="retry-basic"><RotateCcw size={16} /> Retry with Basic (no AI)</Button>}
             <Button variant={basicFirst ? "outline" : "primary"} disabled={busy} onClick={() => retry()} data-testid="retry"><RotateCcw size={16} /> Retry</Button>
-            {others.filter((p) => !(basicFirst && p === "basic")).map((p) => <Button key={p} disabled={busy} onClick={() => retry(p)}>Retry with {PNAME[p]}</Button>)}
+            {others.filter((p) => !(basicFirst && p === "basic")).map((p) => <Button key={p} disabled={busy} onClick={() => retry(p)}>Retry with {PNAME(p)}</Button>)}
           </>);
         })()}
         <Link href="/"><Button variant="ghost">Back</Button></Link>
@@ -109,6 +159,8 @@ function Suggestions({ project }: { project: Project }) {
 
   const toggle = (cid: string) => setSel((s) => { const n = new Set(s); if (n.has(cid)) n.delete(cid); else n.add(cid); return n; });
   async function exportSel() {
+    const tn = templates.data?.find((t) => t.id === tpl)?.name || "as suggested", kn = kits.data?.find((k) => k.id === kit)?.name || "default";
+    if (!(await confirmAction({ title: `Export ${plural(sel.size, "clip")}?`, summary: [`Template: ${tn}`, `Brand kit: ${kn}`, "Renders run one after another"], confirmLabel: "Export", skipKey: "batch_export" }))) return;
     setBusy(true);
     try {
       const rs = await api.batchRender({ clip_ids: [...sel], template_id: tpl || undefined, brand_kit_id: kit || undefined });
@@ -118,7 +170,7 @@ function Suggestions({ project }: { project: Project }) {
   }
   const list = clips.data || [];
   return (
-    <div className="p-6 pb-28 md:p-10 md:pb-28">
+    <div className="p-4 pb-40 sm:p-6 sm:pb-28 md:p-10 md:pb-28">
       <div className="mb-6 flex items-center gap-4">
         <Thumb src={mediaUrl(project.thumbnail_url)} className="hidden aspect-video w-32 rounded-lg sm:block" />
         <div className="min-w-0 flex-1"><h1 className="truncate text-2xl font-bold">{project.title}</h1><p className="text-sm text-muted">{plural(list.length, "clip")} ranked by score. Click a clip to edit.</p></div>
@@ -127,15 +179,15 @@ function Suggestions({ project }: { project: Project }) {
       {clips.loading && <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">{[0, 1, 2, 3, 4].map((i) => <div key={i} className="skeleton aspect-[9/20] rounded-xl" />)}</div>}
       {clips.error && <ErrorBox message={clips.error} onRetry={clips.reload} />}
       {!clips.loading && !clips.error && !list.length && <Empty icon={<Film size={20} />} title="No clips found" body="The AI did not find strong moments. Try another length or provider." action={<Link href="/"><Button variant="primary">Try again</Button></Link>} />}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
-        {list.map((c, i) => <ClipCard key={c.id} clip={c} rank={i + 1} selected={sel.has(c.id)} onToggle={() => toggle(c.id)} />)}
+      <div className="grid grid-cols-1 gap-4 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        {list.map((c, i) => <ClipCard key={c.id} clip={c} rank={i + 1} selected={sel.has(c.id)} onToggle={() => toggle(c.id)} onDelete={async () => { if (!(await confirmAction({ title: "Delete this clip?", body: `"${c.title}" and its exports will be removed.`, destructive: true }))) return; try { await api.deleteClip(c.id); setSel((x) => { const n = new Set(x); n.delete(c.id); return n; }); clips.reload(); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } }} />)}
       </div>
       {sel.size > 0 && (
-        <div className="fixed inset-x-0 bottom-0 z-40 flex flex-wrap items-center justify-center gap-3 border-t border-line bg-surface/95 p-3 backdrop-blur md:left-56" role="region" aria-label="Batch export">
-          <select aria-label="Caption template" value={tpl} onChange={(e) => setTpl(e.target.value)} className={`${inputCls} !w-44`}>
+        <div className="fixed inset-x-0 bottom-0 z-40 flex flex-wrap items-center justify-center gap-3 border-t border-line bg-surface/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:left-16 lg:left-56" role="region" aria-label="Batch export">
+          <select aria-label="Caption template" value={tpl} onChange={(e) => setTpl(e.target.value)} className={`${inputCls} !w-full sm:!w-44`}>
             <option value="">Template: as suggested</option>{templates.data?.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
-          <select aria-label="Brand kit" value={kit} onChange={(e) => setKit(e.target.value)} className={`${inputCls} !w-44`}>
+          <select aria-label="Brand kit" value={kit} onChange={(e) => setKit(e.target.value)} className={`${inputCls} !w-full sm:!w-44`}>
             <option value="">Brand kit: default</option>{kits.data?.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
           </select>
           <Button variant="primary" onClick={exportSel} disabled={busy}>{busy ? <Spinner /> : <Download size={16} />} Export {sel.size} clip{sel.size > 1 ? "s" : ""}</Button>

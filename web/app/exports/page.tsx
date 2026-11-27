@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, Clapperboard, Copy, Download, FileText, RotateCcw } from "lucide-react";
+import { Check, Clapperboard, Copy, Download, FileText, RotateCcw, Trash2 } from "lucide-react";
 import { api, mediaUrl } from "@/lib/api";
+import { confirmAction } from "@/components/Confirm";
 import { fmtDateTime } from "@/lib/format";
 import { SeoCopyRow } from "@/components/Seo";
 import { downloadTxt, selectedTitle } from "@/lib/seo";
@@ -12,6 +13,8 @@ import type { Render } from "@/lib/types";
 export default function ExportsPage() {
   const [list, setList] = useState<Render[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [reloadN, setReloadN] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -22,15 +25,38 @@ export default function ExportsPage() {
     };
     load();
     return () => { live = false; if (timer.current) clearTimeout(timer.current); };
-  }, []);
+  }, [reloadN]);
+
+  const toggle = (id: string) => setSel((x) => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const done = (list || []).filter((r) => r.status === "done");
+  async function del(ids: string[]) {
+    const running = (list || []).filter((r) => ids.includes(r.id) && (r.status === "rendering" || r.status === "queued"));
+    const ok = await confirmAction({ title: ids.length === 1 ? "Delete this export?" : `Delete ${ids.length} exports?`, body: "The MP4, SRT and thumbnail files are removed permanently. This cannot be undone.", summary: running.length ? [`${running.length} still rendering and will be cancelled`] : undefined, confirmLabel: ids.length === 1 ? "Delete" : `Delete ${ids.length}`, destructive: true });
+    if (!ok) return;
+    try {
+      if (ids.length === 1) await api.deleteRender(ids[0], running.length > 0);
+      else { const r = await api.deleteRenders(ids); if (r.failed.length) toast(`${r.failed.length} could not be deleted: ${r.failed[0].reason}`, { kind: "error" }); }
+      setSel(new Set()); setList((l) => (l || []).filter((x) => !ids.includes(x.id))); setReloadN((n) => n + 1);
+    } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); }
+  }
+  function downloadSel() {
+    (list || []).filter((r) => sel.has(r.id) && r.output_url).forEach((r, i) => setTimeout(() => { const a = document.createElement("a"); a.href = mediaUrl(r.output_url)!; a.download = ""; a.click(); }, i * 400));
+  }
 
   return (
-    <div className="mx-auto max-w-5xl p-6 md:p-10">
-      <PageHeader title="Exports" sub="Rendered clips, ready to post." />
+    <div className="mx-auto max-w-5xl p-4 pb-28 sm:p-6 md:p-10">
+      <PageHeader title="Exports" sub="Rendered clips, ready to post." right={list && list.length > 0 ? <Button onClick={() => setSel(sel.size === list.length ? new Set() : new Set(list.map((r) => r.id)))} data-testid="select-all">{sel.size === list.length ? "Clear selection" : "Select all"}</Button> : undefined} />
       {err && <ErrorBox message={err} />}
       {!list && !err && <div className="space-y-3">{[0, 1, 2].map((i) => <div key={i} className="skeleton h-36 rounded-xl" />)}</div>}
       {list && !list.length && <Empty icon={<Clapperboard size={20} />} title="Nothing exported yet" body="Open a clip, tweak it, and hit Export." action={<Link href="/projects"><Button variant="primary">Go to projects</Button></Link>} />}
-      <ul className="space-y-3" data-testid="render-list">{list?.map((r) => <RenderRow key={r.id} r={r} />)}</ul>
+      <ul className="space-y-3" data-testid="render-list">{list?.map((r) => <RenderRow key={r.id} r={r} selected={sel.has(r.id)} onToggle={() => toggle(r.id)} onDelete={() => del([r.id])} />)}</ul>
+      {sel.size > 0 && (
+        <div className="fixed inset-x-0 bottom-0 z-40 flex flex-wrap items-center justify-center gap-3 border-t border-line bg-surface/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:left-16 lg:left-56" role="region" aria-label="Bulk actions" data-testid="bulk-bar">
+          <span className="text-sm">{sel.size} selected</span>
+          <Button onClick={downloadSel} disabled={!done.some((r) => sel.has(r.id))}><Download size={14} /> Download {done.filter((r) => sel.has(r.id)).length}</Button>
+          <Button variant="danger" onClick={() => del([...sel])} data-testid="bulk-delete"><Trash2 size={14} /> Delete {sel.size}</Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -40,19 +66,20 @@ function CopyBtn({ label, text }: { label: string; text: string }) {
   return <Button size="sm" onClick={async () => { try { await navigator.clipboard.writeText(text); setOk(true); setTimeout(() => setOk(false), 1500); } catch { toast("Copy failed", { kind: "error" }); } }}>{ok ? <Check size={14} /> : <Copy size={14} />} {label}</Button>;
 }
 
-function RenderRow({ r }: { r: Render }) {
+function RenderRow({ r, selected, onToggle, onDelete }: { r: Render; selected: boolean; onToggle: () => void; onDelete: () => void }) {
   const url = mediaUrl(r.output_url);
   const tags = (r.hashtags || []).join(" ");
   const [retrying, setRetrying] = useState(false);
   return (
-    <li className="flex gap-4 rounded-xl border border-line bg-surface p-4" data-testid="render-row" data-status={r.status}>
-      <Thumb className="aspect-[9/16] w-24 shrink-0 rounded-lg">
+    <li className={`flex flex-col gap-4 rounded-xl border bg-surface p-4 sm:flex-row ${selected ? "border-accent" : "border-line"}`} data-testid="render-row" data-status={r.status}>
+      <div className="flex items-start gap-3 sm:block"><input type="checkbox" checked={selected} onChange={onToggle} aria-label="Select export" data-testid="select-render" className="mt-1 h-5 w-5 shrink-0 sm:mb-2" />
+      <Thumb className="aspect-[9/16] w-28 shrink-0 rounded-lg sm:w-24">
         {r.status === "done" && url && <video src={url} controls playsInline preload="metadata" className="absolute inset-0 h-full w-full object-cover" />}
-      </Thumb>
+      </Thumb></div>
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0"><h2 className="truncate font-semibold">{(r.seo && selectedTitle(r.seo)) || r.clip_title || r.title || `Clip ${r.clip_id}`}</h2><p className="text-xs text-muted">{fmtDateTime(r.created_at)}</p></div>
-          <Chip tone={r.status === "done" ? "ok" : r.status === "error" ? "danger" : "warn"}>{r.status}</Chip>
+          <div className="flex items-center gap-2"><Chip tone={r.status === "done" ? "ok" : r.status === "error" ? "danger" : "warn"}>{r.status}</Chip><button onClick={onDelete} aria-label="Delete export" data-testid="delete-render" className="grid h-11 w-11 place-items-center rounded-lg text-muted hover:text-danger sm:h-8 sm:w-8"><Trash2 size={15} /></button></div>
         </div>
         {(r.status === "queued" || r.status === "rendering") && <div><Progress value={r.progress} /><p className="mt-1 text-xs tabular-nums text-muted">{Math.round(r.progress * 100)}%</p></div>}
         {r.status === "error" && (

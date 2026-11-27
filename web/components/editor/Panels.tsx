@@ -6,6 +6,7 @@ import { api, mediaUrl } from "@/lib/api";
 import { deepMerge, fmtTime, withDefaults } from "@/lib/editSpec";
 import { patch, useEditor, usePlayer, useSeo } from "@/lib/editorStore";
 import { SeoEditor } from "../Seo";
+import { confirmAction } from "../Confirm";
 import type { AssetKind, CaptionsSpec, EditSpec, Platform, Sticker, TextLayer } from "@/lib/types";
 import { Button, ColorInput, Field, inputCls, Select, Slider, toast, Toggle } from "../ui";
 import { CaptionSample } from "../preview/CaptionLayer";
@@ -54,7 +55,7 @@ export function CaptionsPanel() {
             const merged = deepMerge(c, t.spec) as CaptionsSpec;
             const on = c.template_id === t.id;
             return (
-              <button key={t.id} onClick={() => useEditor.getState().update((d) => applyTemplate(d, t.spec as Record<string, unknown>, t.id), "tpl")} aria-pressed={on} data-testid={`template-${t.id}`}
+              <button key={t.id} onClick={async () => { if (c.template_id === t.id) return; if (!(await confirmAction({ title: `Apply the ${t.name} template?`, body: "This overwrites your caption style settings (font, colours, animation). You can undo it.", confirmLabel: "Apply", skipKey: "apply_template" }))) return; useEditor.getState().update((d) => applyTemplate(d, t.spec as Record<string, unknown>, t.id), "tpl"); }} aria-pressed={on} data-testid={`template-${t.id}`}
                 className={`overflow-hidden rounded-lg border text-left ${on ? "border-accent" : "border-line hover:border-muted"}`}>
                 <div className="h-14 bg-gradient-to-br from-[#2b2b40] to-[#15151f]"><CaptionSample cap={merged} text={t.preview_text} /></div>
                 <div className="bg-surface2 px-2 py-1 text-xs font-medium">{t.name}</div>
@@ -95,8 +96,10 @@ export function BrandPanel() {
   return (
     <>
       <Sec title="Brand kit">
-        <Select label="Apply brand kit" value={kitId} onChange={(id) => {
-          setKitId(id); const k = kits.find((x) => x.id === id); if (!k) return;
+        <Select label="Apply brand kit" value={kitId} onChange={async (id) => {
+          const k = kits.find((x) => x.id === id); if (!k) return;
+          if (!(await confirmAction({ title: `Apply ${k.name}?`, body: "This overwrites your handle, logo and caption defaults. You can undo it.", confirmLabel: "Apply", skipKey: "apply_kit" }))) return;
+          setKitId(id);
           useEditor.getState().update((d) => withDefaults(deepMerge(d, { ...k.defaults, handle: { ...(k.defaults.handle || {}), enabled: true, text: k.handle, platform: k.platform, logo_asset_id: k.logo_asset_id } })), "kit");
           toast(`Applied ${k.name}`);
         }} options={[{ value: "", label: "Choose..." }, ...kits.map((k) => ({ value: k.id, label: k.name }))]} />
@@ -312,6 +315,7 @@ export function TrimPanel() {
   const playhead = usePlayer((s) => s.abs);
   const tooClose = playhead - spec.start < 1 || spec.end - playhead < 1;
   const split = async () => {
+    if (!(await confirmAction({ title: "Split this clip at the playhead?", body: "Creates a second clip that starts here; this clip ends here.", summary: [`Split at ${fmtTime(playhead - spec.start)} of ${fmtTime(spec.end - spec.start)}`], confirmLabel: "Split", skipKey: "split" }))) return;
     const ph = +playhead.toFixed(2), end = spec.end;
     try {
       const copy = await api.duplicateClip(clipId);
@@ -361,6 +365,7 @@ export function SeoPanel() {
     seoTimer = setTimeout(() => api.patchClip(clipId, { seo: next, selected_title: next.selected_title, ...extra }).catch((e) => toast(e.message, { kind: "error" })), now ? 0 : 600);
   };
   const regen = async (tone: import("@/lib/types").SeoTone) => {
+    if (useSeo.getState().seo && !(await confirmAction({ title: "Regenerate the SEO pack?", body: "This overwrites your edited title, description and tags.", confirmLabel: "Regenerate", destructive: true, skipKey: "seo_regen" }))) return;
     setBusy(true);
     if (seoTimer) clearTimeout(seoTimer);
     try { const n = await api.regenSeo(clipId, { tone }); useSeo.getState().set(n); if (n.titles[n.selected_title]) setTitle(n.titles[n.selected_title].text); toast("SEO pack regenerated"); }

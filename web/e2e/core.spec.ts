@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const SHOTS = "e2e/screens";
+const ok = (page: import("@playwright/test").Page) => page.locator("[data-confirm]").click();
 
 test("core flow in mock mode", async ({ page }) => {
   // S01 validation
@@ -38,6 +39,7 @@ test("core flow in mock mode", async ({ page }) => {
   const cap = page.getByTestId("caption-layer");
   const before = await cap.evaluate((el) => getComputedStyle(el.firstElementChild!).fontFamily);
   await page.getByTestId("template-neon").click();
+  await ok(page);
   await expect.poll(() => cap.evaluate((el) => getComputedStyle(el.firstElementChild!).fontFamily)).not.toBe(before);
   await expect(page.getByTestId("save-status")).toHaveText(/Saved/, { timeout: 5000 });
 
@@ -71,6 +73,7 @@ test("core flow in mock mode", async ({ page }) => {
   await page.getByLabel("Scrub").fill(String(await page.getByTestId("trim-start").inputValue().then((v) => +v + 8)));
   await expect(page.getByTestId("split")).toBeEnabled();
   await page.getByTestId("split").click();
+  await ok(page);
   await expect(page.getByText("Clip split at playhead")).toBeVisible();
   await expect(page.getByRole("link", { name: "Open part 2" })).toBeVisible();
   await page.getByTestId("tab-layout").click();
@@ -87,6 +90,7 @@ test("core flow in mock mode", async ({ page }) => {
   await expect(page.getByLabel("Clip title")).toHaveValue(/doubled revenue/);
   await page.getByLabel("Tone").selectOption("hype");
   await page.getByTestId("seo-regen").click();
+  await ok(page);
   await expect(page.getByText("SEO pack regenerated")).toBeVisible();
   await page.getByTestId("seo-title-1").click();
   await page.waitForTimeout(500);
@@ -100,6 +104,8 @@ test("core flow in mock mode", async ({ page }) => {
 
   // export -> exports page
   await page.getByTestId("export").click();
+  await page.getByLabel("Don't ask again").check();
+  await ok(page);
   await expect(page.getByText("Export started")).toBeVisible();
   await page.goto("/exports");
   await expect(page.getByTestId("render-row").first()).toBeVisible();
@@ -125,6 +131,7 @@ test("provider failure offers Retry with Basic", async ({ page }) => {
   await expect(page.getByTestId("retry-basic")).toBeVisible();
   await page.screenshot({ path: `${SHOTS}/S02-error.png` });
   await page.getByTestId("retry-basic").click();
+  await ok(page);
   await expect(page.getByTestId("clip-card").first()).toBeVisible({ timeout: 20_000 });
   await page.goto("/");
   await expect(page.getByText("Ollama model not downloaded").first()).toBeVisible();
@@ -145,6 +152,64 @@ test("setup: download Ollama model then start is enabled", async ({ page }) => {
   await expect(page.getByTestId("installed-qwen2.5:7b")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("setup-ollama")).toHaveAttribute("data-status", "ok");
   await page.goto("/");
-  await page.getByRole("radio", { name: "Local Ollama" }).click();
+  await page.getByRole("radio", { name: /Local \(Ollama\)/ }).click();
   await expect(page.getByTestId("get-clips")).toBeEnabled();
+});
+
+test("processing progress is smooth and monotonic", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("YouTube link").fill("https://youtu.be/dQw4w9WgXcQ");
+  await page.getByRole("button", { name: "Get clips" }).click();
+  await expect(page).toHaveURL(/\/projects\//);
+  const bar = page.getByRole("progressbar").first();
+  await expect(bar).toBeVisible();
+  const seen: number[] = [];
+  for (let i = 0; i < 20; i++) { seen.push(+((await bar.getAttribute("aria-valuenow")) ?? 0)); await page.waitForTimeout(250); }
+  expect(new Set(seen).size).toBeGreaterThanOrEqual(3);
+  for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
+  await expect(page.getByTestId("elapsed")).toContainText("elapsed");
+  await expect(page.getByTestId("parallel-tasks")).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/S02-progress.png` });
+});
+
+test("exports: delete with confirm, cancel keeps it", async ({ page }) => {
+  await page.goto("/exports");
+  await expect(page.getByTestId("render-row")).toHaveCount(2);
+  await page.getByTestId("delete-render").first().click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByTestId("render-row")).toHaveCount(2);
+  await page.getByTestId("delete-render").first().click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByTestId("render-row")).toHaveCount(2);
+  await page.getByTestId("delete-render").first().click();
+  await ok(page);
+  await expect(page.getByTestId("render-row")).toHaveCount(1);
+  await page.getByTestId("select-all").click();
+  await page.getByTestId("bulk-delete").click();
+  await ok(page);
+  await expect(page.getByTestId("render-row")).toHaveCount(0);
+});
+
+test("editor: ] and [ switch clips", async ({ page }) => {
+  await page.goto("/clips/c1");
+  await expect(page.getByTestId("preview-frame")).toBeVisible();
+  await expect(page.getByTestId("clip-switcher")).toBeVisible();
+  const t1 = await page.getByLabel("Clip title").inputValue();
+  await page.keyboard.press("]");
+  await expect(page).toHaveURL(/\/clips\/c2/);
+  await expect(page.getByLabel("Clip title")).not.toHaveValue(t1);
+  await expect(page.getByTestId("clip-switcher")).toBeVisible();
+  await page.keyboard.press("[");
+  await expect(page).toHaveURL(/\/clips\/c1/);
+  await page.getByTestId("clip-picker").click();
+  await expect(page.getByRole("listbox")).toBeVisible();
+});
+
+test("providers: cards render with states", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByTestId("provider-cards")).toBeVisible();
+  for (const id of ["basic", "ollama", "claude_code", "claude_api", "openai", "gemini"]) await expect(page.getByTestId(`provider-${id}`)).toBeVisible();
+  await expect(page.getByTestId("provider-openai")).toHaveAttribute("data-state", "missing");
 });

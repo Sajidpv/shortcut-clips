@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { Sidebar } from "@/components/Sidebar";
+import { ConfirmHost } from "@/components/Confirm";
 import { Toasts } from "@/components/ui";
 
 export const metadata: Metadata = {
@@ -20,10 +21,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@800&family=Bebas+Neue&family=Anton&family=Poppins:wght@700&family=Permanent+Marker&display=swap"
         />
       </head>
-      <body className="flex h-dvh overflow-hidden">
+      <body className="flex h-dvh flex-col overflow-hidden sm:flex-row">
         <Sidebar />
-        <main className="min-w-0 flex-1 overflow-y-auto">{children}</main>
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
         <Toasts />
+        <ConfirmHost />
       </body>
     </html>
   );

@@ -1,7 +1,8 @@
 "use client";
-import { use, useEffect, useRef, useState } from "react";
+import { use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Download, LayoutTemplate, Music, Palette, Redo2, Scissors, Smile, Sparkles, Type, Undo2, Volume2, Captions, Search } from "lucide-react";
+import { ArrowLeft, Download, FileText, LayoutTemplate, Music, Palette, Redo2, Scissors, Smile, Sparkles, Type, Undo2, Volume2, Captions, Search } from "lucide-react";
 import { api, watchRender } from "@/lib/api";
 import { useEditor, usePlayer, seekAbs, useSeo } from "@/lib/editorStore";
 import { withDefaults, FALLBACK_FONTS } from "@/lib/editSpec";
@@ -11,6 +12,8 @@ import { PlayerControls, PlayerController } from "@/components/editor/PlayerCont
 import { TranscriptPanel } from "@/components/editor/TranscriptPanel";
 import { EditorCtx } from "@/components/editor/context";
 import { AudioPanel, BrandPanel, CaptionsPanel, EffectsPanel, LayoutPanel, MusicPanel, SeoPanel, StickersPanel, TextPanel, TrimPanel } from "@/components/editor/Panels";
+import { ClipSwitcher } from "@/components/editor/ClipSwitcher";
+import { confirmAction } from "@/components/Confirm";
 import type { Render } from "@/lib/types";
 
 const TABS = [
@@ -21,6 +24,12 @@ const TABS = [
 
 type Save = "saved" | "saving" | "error";
 
+function usePhone() {
+  return useSyncExternalStore(
+    (cb) => { const m = window.matchMedia("(max-width: 639px)"); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); },
+    () => window.matchMedia("(max-width: 639px)").matches, () => false);
+}
+
 export default function EditorPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const clip = useAsync(() => api.clip(id), [id]);
@@ -30,7 +39,10 @@ export default function EditorPage({ params }: { params: Promise<{ id: string }>
 }
 
 function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof useAsync<Awaited<ReturnType<typeof api.clip>>>>["data"]> }) {
-  const [tab, setTab] = useState<(typeof TABS)[number][0]>("captions");
+  const router = useRouter();
+  const phone = usePhone();
+  const [tab, setTab] = useState<(typeof TABS)[number][0] | "transcript">("captions");
+  const [drawer, setDrawer] = useState(false);
   const [title, setTitle] = useState(clip.title);
   const [save, setSave] = useState<Save>("saved");
   const [render, setRender] = useState<Render | null>(null);
@@ -38,11 +50,15 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
   const version = useEditor((s) => s.version);
   const past = useEditor((s) => s.past.length), future = useEditor((s) => s.future.length);
   const tr = useAsync(() => api.transcript(clip.project_id), [clip.project_id]);
+  const siblings = useAsync(() => api.clips(clip.project_id), [clip.project_id]);
   const templates = useAsync(() => api.templates());
   const kits = useAsync(() => api.brandKits());
   const assets = useAsync(() => api.assets());
   const fonts = useAsync(() => api.fonts());
   const titleDirty = useRef(false);
+  const titleRef = useRef(title);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => { titleRef.current = title; }, [title]);
 
   useEffect(() => {
     useEditor.getState().init(withDefaults(clip.edit_spec));
@@ -51,23 +67,62 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
     seekAbs(clip.edit_spec?.start ?? clip.start_s);
   }, [clip]);
 
+  const doSave = useCallback(async () => {
+    const s = useEditor.getState().spec!;
+    setSave("saving");
+    try { await api.patchClip(id, { edit_spec: s, title: titleRef.current, hook: s.hook.text }); setSave("saved"); return true; } catch { setSave("error"); return false; }
+  }, [id]);
+
   // autosave (debounced 800 ms)
-  const seq = useRef(0);
   useEffect(() => {
     if (version === 0 && !titleDirty.current) return;
     setSave("saving");
-    const n = ++seq.current;
-    const h = setTimeout(async () => {
-      const s = useEditor.getState().spec!;
-      try { await api.patchClip(id, { edit_spec: s, title, hook: s.hook.text }); if (n === seq.current) setSave("saved"); } catch { if (n === seq.current) setSave("error"); }
-    }, 800);
-    return () => clearTimeout(h);
-  }, [version, title, id]);
+    timer.current = setTimeout(() => { void doSave(); }, 800);
+    return () => { if (timer.current) clearTimeout(timer.current); };
+  }, [version, title, doSave]);
+
+  // beforeunload guard while changes are unsaved
+  useEffect(() => {
+    if (save === "saved") return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [save]);
+
+  /** Flush pending autosave before navigating; confirm if saving keeps failing. */
+  const guardedGo = useCallback(async (href: string) => {
+    if (save !== "saved") {
+      if (timer.current) clearTimeout(timer.current);
+      const ok = await doSave();
+      if (!ok && !(await confirmAction({ title: "Leave with unsaved changes?", body: "Your latest edits could not be saved and will be lost.", confirmLabel: "Leave anyway", cancelLabel: "Stay", destructive: true, skipKey: "leave_editor" }))) return;
+    }
+    router.push(href);
+  }, [save, doSave, router]);
+
+  useEffect(() => {
+    const list = siblings.data;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (/INPUT|TEXTAREA|SELECT/.test(el.tagName) || el.isContentEditable || e.metaKey || e.ctrlKey || e.altKey || !list) return;
+      const i = list.findIndex((c) => c.id === id);
+      if (e.key === "]" && i >= 0 && i < list.length - 1) { e.preventDefault(); void guardedGo(`/clips/${list[i + 1].id}`); }
+      if (e.key === "[" && i > 0) { e.preventDefault(); void guardedGo(`/clips/${list[i - 1].id}`); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [siblings.data, id, guardedGo]);
 
   useEffect(() => { if (!render || render.status === "done" || render.status === "error") return; return watchRender(render.id, setRender); }, [render?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function doExport() {
     const s = useEditor.getState().spec!;
+    const tpl = templates.data?.find((t) => t.id === s.captions.template_id)?.name || s.captions.template_id;
+    const ok = await confirmAction({
+      title: "Export this clip?",
+      summary: [`Aspect ${s.aspect}, layout ${s.layout.mode.replace("_", " ")}`, `Caption template: ${tpl}`, `Resolution: ${s.export.resolution}`, `Music: ${s.music.enabled ? "on" : "off"}`, `Length: about ${Math.round(s.end - s.start)}s`],
+      confirmLabel: "Export", skipKey: "export",
+    });
+    if (!ok) return;
     try {
       const r = await api.renderClip(id, s); setRender(r);
       toast("Export started", { href: "/exports", linkLabel: "View in Exports" });
@@ -75,44 +130,52 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
   }
 
   const words = tr.data?.words || [];
-  const Panel = TABS.find((t) => t[0] === tab)![3];
+  const Panel = TABS.find((t) => t[0] === tab)?.[3];
   const data = {
     clipId: id, projectId: clip.project_id, templates: templates.data || [], fonts: fonts.data?.map((f) => f.id) || FALLBACK_FONTS,
     kits: kits.data || [], assets: assets.data || [], reloadAssets: assets.reload, reloadKits: kits.reload, words, setTitle: (t: string) => { titleDirty.current = true; setTitle(t); },
     maxEnd: words.length ? words[words.length - 1].e + 1 : 1e6,
   };
+  const transcript = tr.loading ? <div className="p-4"><div className="skeleton h-40 rounded-lg" /></div> : tr.error ? <div className="p-4"><ErrorBox message={tr.error} onRetry={tr.reload} /></div> : ready && <TranscriptPanel title={title} onTitle={(t) => { titleDirty.current = true; setTitle(t); }} />;
 
   return (
     <EditorCtx.Provider value={data}>
-      <div className="flex h-screen flex-col">
+      <div className="flex h-[calc(100dvh-3rem)] flex-col sm:h-dvh">
         <PlayerController />
-        <header className="flex items-center gap-3 border-b border-line bg-surface px-4 py-2.5">
-          <Link href={`/projects/${clip.project_id}`} aria-label="Back to project" className="rounded p-1.5 text-muted hover:text-fg"><ArrowLeft size={18} /></Link>
-          <input value={title} onChange={(e) => { titleDirty.current = true; setTitle(e.target.value); }} aria-label="Clip title" className="min-w-0 flex-1 rounded bg-transparent px-2 py-1 text-base font-semibold hover:bg-surface2 focus:bg-surface2 focus:outline-none" />
-          <span className="flex w-24 items-center gap-1 text-xs text-muted" data-testid="save-status" aria-live="polite">
-            {save === "saving" && <><Spinner className="!h-3 !w-3" /> Saving</>}{save === "saved" && "Saved"}{save === "error" && <button className="text-danger underline" onClick={() => useEditor.setState((s) => ({ version: s.version + 1 }))}>Save failed, retry</button>}
-          </span>
-          <Button variant="ghost" size="sm" onClick={() => useEditor.getState().undo()} disabled={!past} aria-label="Undo"><Undo2 size={16} /></Button>
-          <Button variant="ghost" size="sm" onClick={() => useEditor.getState().redo()} disabled={!future} aria-label="Redo"><Redo2 size={16} /></Button>
-          {render && render.status !== "done" && render.status !== "error" && <div className="w-28" title="Export progress"><Progress value={render.progress} /></div>}
-          {render?.status === "done" && <Link href="/exports" className="text-xs font-semibold text-accent underline">Export ready</Link>}
-          {render?.status === "error" && <span className="text-xs text-danger">Export failed</span>}
-          <Button variant="primary" onClick={doExport} disabled={!ready} data-testid="export"><Download size={16} /> Export</Button>
+        <header className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-surface px-3 py-2 sm:flex-nowrap sm:gap-3 sm:px-4">
+          <a href={`/projects/${clip.project_id}`} onClick={(e) => { e.preventDefault(); void guardedGo(`/projects/${clip.project_id}`); }} aria-label="Back to project" className="grid h-11 w-11 place-items-center rounded text-muted hover:text-fg sm:h-8 sm:w-8"><ArrowLeft size={18} /></a>
+          <input value={title} onChange={(e) => { titleDirty.current = true; setTitle(e.target.value); }} aria-label="Clip title" className="order-1 min-w-0 flex-1 basis-32 rounded bg-transparent px-2 py-1 text-base font-semibold hover:bg-surface2 focus:bg-surface2 focus:outline-none sm:order-none" />
+          <Button variant="primary" onClick={doExport} disabled={!ready} data-testid="export" className="order-2 min-h-11 sm:order-none sm:min-h-0"><Download size={16} /> Export</Button>
+          <div className="order-3 flex w-full items-center gap-1 sm:order-none sm:w-auto">
+            {siblings.data && <ClipSwitcher clips={siblings.data} currentId={id} onGo={(cid) => void guardedGo(`/clips/${cid}`)} />}
+            <span className="ml-auto flex min-w-16 items-center gap-1 text-xs text-muted sm:ml-0 sm:w-24" data-testid="save-status" aria-live="polite">
+              {save === "saving" && <><Spinner className="!h-3 !w-3" /> Saving</>}{save === "saved" && "Saved"}{save === "error" && <button className="text-danger underline" onClick={() => void doSave()}>Save failed, retry</button>}
+            </span>
+            <Button variant="ghost" size="sm" onClick={() => useEditor.getState().undo()} disabled={!past} aria-label="Undo" className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"><Undo2 size={16} /></Button>
+            <Button variant="ghost" size="sm" onClick={() => useEditor.getState().redo()} disabled={!future} aria-label="Redo" className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"><Redo2 size={16} /></Button>
+            {render && render.status !== "done" && render.status !== "error" && <div className="w-20 sm:w-28" title="Export progress"><Progress value={render.progress} /></div>}
+            {render?.status === "done" && <Link href="/exports" className="text-xs font-semibold text-accent underline">Export ready</Link>}
+            {render?.status === "error" && <span className="text-xs text-danger">Export failed</span>}
+            <Button variant="ghost" size="sm" onClick={() => setDrawer(!drawer)} aria-label="Toggle transcript" aria-pressed={drawer} data-testid="toggle-transcript" className="hidden sm:inline-flex lg:hidden"><FileText size={16} /></Button>
+          </div>
         </header>
-        <div className="flex min-h-0 flex-1">
-          <nav className="flex w-[68px] shrink-0 flex-col gap-0.5 border-r border-line bg-surface p-1.5" aria-label="Editor tools">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto sm:flex-row sm:overflow-visible">
+          <nav className="order-2 flex shrink-0 flex-row gap-0.5 overflow-x-auto border-b border-line bg-surface p-1.5 sm:order-1 sm:w-[68px] sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r" aria-label="Editor tools">
             {TABS.map(([k, l, I]) => (
-              <button key={k} onClick={() => setTab(k)} aria-pressed={tab === k} data-testid={`tab-${k}`} className={`flex flex-col items-center gap-1 rounded-lg py-2 text-[11px] font-medium ${tab === k ? "bg-surface2 text-accent" : "text-muted hover:text-fg"}`}><I size={18} />{l}</button>
+              <button key={k} onClick={() => setTab(k)} aria-pressed={tab === k} data-testid={`tab-${k}`} className={`flex min-h-11 min-w-16 shrink-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] font-medium sm:min-w-0 ${tab === k ? "bg-surface2 text-accent" : "text-muted hover:text-fg"}`}><I size={18} />{l}</button>
             ))}
+            <button onClick={() => setTab("transcript")} aria-pressed={tab === "transcript"} data-testid="tab-transcript" className={`flex min-h-11 min-w-16 shrink-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] font-medium sm:hidden ${tab === "transcript" ? "bg-surface2 text-accent" : "text-muted"}`}><FileText size={18} />Transcript</button>
           </nav>
-          <div className="w-72 shrink-0 overflow-y-auto border-r border-line bg-surface" data-testid="panel">{ready && <Panel />}</div>
-          <div className="flex min-w-0 flex-1 flex-col bg-bg">
-            <div className="min-h-0 flex-1 p-4">{ready && <Preview pid={clip.project_id} clipId={id} allWords={words} assets={data.assets} />}</div>
+          <div className="order-3 w-full shrink-0 border-line bg-surface sm:order-2 sm:w-72 sm:overflow-y-auto sm:border-r" data-testid="panel">
+            {phone && tab === "transcript" ? <div className="h-[60vh]">{transcript}</div> : ready && Panel && <Panel />}
+          </div>
+          <div className="sticky top-0 z-20 order-1 flex h-[55vh] min-w-0 shrink-0 flex-col bg-bg sm:static sm:order-3 sm:h-auto sm:flex-1 sm:shrink">
+            <div className="min-h-0 flex-1 p-2 sm:p-4">{ready && <Preview pid={clip.project_id} clipId={id} allWords={words} assets={data.assets} />}</div>
             {ready && <PlayerControls />}
           </div>
-          <aside className="hidden w-80 shrink-0 border-l border-line bg-surface lg:block" aria-label="Transcript">
-            {tr.loading ? <div className="p-4"><div className="skeleton h-40 rounded-lg" /></div> : tr.error ? <div className="p-4"><ErrorBox message={tr.error} onRetry={tr.reload} /></div> : ready && <TranscriptPanel title={title} onTitle={(t) => { titleDirty.current = true; setTitle(t); }} />}
-          </aside>
+          {!phone && (
+            <aside className={`order-4 border-l border-line bg-surface ${drawer ? "fixed inset-y-0 right-0 z-40 block w-80 shadow-2xl" : "hidden"} lg:static lg:z-auto lg:block lg:w-80 lg:shrink-0 lg:shadow-none`} aria-label="Transcript">{transcript}</aside>
+          )}
         </div>
       </div>
     </EditorCtx.Provider>

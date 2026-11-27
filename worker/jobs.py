@@ -67,6 +67,52 @@ class _Cancel(Exception):
     pass
 
 
+class Progress:
+    """Smooth, monotonic overall progress from weighted stages, written to the DB at most 4x per second."""
+    W = {"dl": 0.25, "tr": 0.35, "an": 0.25, "seo": 0.13, "th": 0.02}
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.v = {k: 0.0 for k in self.W}
+        self.overall = 0.0
+        self.step, self.status = "", None
+        self.dl_label, self.dl_detail = "Downloading video", ""
+        self.tr_label, self.tr_detail = "Transcribing", ""
+        self.last = 0.0
+        self.lock = threading.Lock()
+
+    def set(self, force=False, status=None, **kw):
+        with self.lock:
+            for k, val in kw.items():
+                if k in self.v:
+                    self.v[k] = max(self.v[k], min(1.0, val))  # a stage never goes backwards
+                else:
+                    setattr(self, k, val)
+            if status:
+                self.status = status
+            self.overall = max(self.overall, min(0.999, sum(self.W[k] * self.v[k] for k in self.W)))
+            now = time.time()
+            if not force and now - self.last < 0.25:
+                return
+            self.last = now
+            fields = {"progress": round(self.overall, 4), "step": self.step,
+                      "tasks": [{"id": "download", "label": self.dl_label, "progress": round(self.v["dl"], 4),
+                                 "detail": self.dl_detail},
+                                {"id": "transcribe", "label": self.tr_label, "progress": round(self.v["tr"], 4),
+                                 "detail": self.tr_detail}]}
+            if self.status:
+                fields["status"] = self.status
+                self.status = None
+            db.update("projects", self.pid, **fields)
+
+    def analysis(self, f, text=None):
+        """f: 0..0.66 scanning, 0.66..1 SEO (as reported by pick_clips)."""
+        if f < 0.66:
+            self.set(an=f / 0.66, step=text or self.step)
+        else:
+            self.set(an=1.0, seo=(f - 0.66) / 0.34, step=text or self.step)
+
+
 def run_project(pid: str):
     def cancelled():
         r = db.one("SELECT cancel FROM projects WHERE id=?", (pid,))
@@ -92,11 +138,30 @@ def run_project(pid: str):
     opts = json.loads(p["options"])
     d = pdir(pid)
     try:
-        db.update("projects", pid, cancel=0, error="", error_code="")
+        db.update("projects", pid, cancel=0, error="", error_code="", started_at=time.time(), finished_at=None)
+        P = Progress(pid)
         # --- download
         if not (d / "source.mp4").exists():
-            setp("downloading", "Fetching video info", 0.01)
-            info = dl.fetch_info(p["youtube_url"])
+            P.set(True, "downloading", step="Fetching video info", dl=0.01)
+            box = {}
+
+            def _info():
+                try:
+                    box["info"] = dl.fetch_info(p["youtube_url"])
+                except Exception as e:  # noqa: BLE001
+                    box["err"] = e
+
+            ith = threading.Thread(target=_info, daemon=True)
+            ith.start()
+            tick = 0.01
+            while ith.is_alive():  # keep the bar alive while yt-dlp reads the video info
+                ith.join(0.4)
+                tick = min(0.028, tick + 0.002)
+                P.set(dl=tick)
+                check()
+            if "err" in box:
+                raise box["err"]
+            info = box["info"]
             dur = float(info.get("duration") or 0)
             if dur > dl.MAX_DURATION:
                 raise RuntimeError(f"This video is {dur / 3600:.1f} hours long. Videos over 3 hours are not supported.")
@@ -114,28 +179,29 @@ def run_project(pid: str):
                     "tags": (info.get("tags") or [])[:20], "categories": info.get("categories") or [],
                     "description": (info.get("description") or "")[:500]}
             setp(title=info.get("title") or "Untitled", duration_s=dur, thumbnail_url=thumb, meta=meta)
+            P.set(True, step="Starting download", dl=0.03)
             check()
         # --- audio + video in parallel: transcription starts as soon as the audio is down
-        st = {"fa": 0.0, "fx": 0.0, "ft": 0.0, "fv": 0.0, "phase": "", "vtext": "", "atext": "", "ttext": ""}
-        last = [0.0]
+        st = {"fa": 0.0, "fv": 0.0, "phase": "", "vtext": "", "atext": "", "ttext": "", "merging": False}
+        if (d / "source.mp4").exists():
+            P.set(dl=1.0)
+        if (d / "audio.wav").exists():
+            st["fa"] = 1.0
 
         def report(force=False, status=None):
-            now = time.time()
-            if not force and now - last[0] < 0.5:  # ~2 DB writes / s
-                return
-            last[0] = now
             if st["phase"] == "audio":
                 step = f"Downloading audio: {st['atext']}".rstrip(": ")
             elif st["phase"] == "transcribe":
                 step = st["ttext"] + (f" · video {st['vtext']}" if st["vtext"] and st["fv"] < 1 else "")
             else:
                 step = st["vtext"] and f"Downloading video: {st['vtext']}" or "Downloading video"
-            if st.get("merging"):
+            if st["merging"]:
                 step = "Merging audio and video…"
-            setp(status, step, 0.02 + 0.04 * st["fa"] + 0.02 * st["fx"] + 0.45 * st["ft"] + 0.2 * st["fv"])
+            dtxt = ("Merging audio and video…" if st["merging"] else st["vtext"] or st["atext"])
+            P.set(force, status, step=step, dl_detail=dtxt, dl=0.15 * st["fa"] + 0.85 * st["fv"])
 
         def vcb(f, text=""):
-            st["fv"] = f * 0.95
+            st["fv"] = f * 0.97
             st["vtext"] = text
             report()
 
@@ -162,10 +228,10 @@ def run_project(pid: str):
 
             dl.download_audio(p["youtube_url"], d, acb, cancelled)
             st["fa"] = 1.0
-            st["atext"] = "extracting"
+            st["atext"] = "extracting audio"
             report(True)
             dl.extract_audio(d)
-        st["fa"] = st["fx"] = 1.0
+        st["fa"] = 1.0
         check()
         # --- transcribe
         tpath = d / "transcript.json"
@@ -173,15 +239,17 @@ def run_project(pid: str):
             cfg = settings.get_settings()
             eng = transcribe.resolve_engine(cfg["whisper_engine"], cfg["whisper_model"])
             st["phase"], st["ttext"] = "transcribe", f"Transcribing ({cfg['whisper_model']}, {eng})"
-            report(True, "transcribing")
+            P.set(True, "transcribing", tr_label=st["ttext"])
+            report(True)
+            t0 = time.time()
 
             def tcb(f):
-                st["ft"] = f
+                P.set(tr=f, tr_detail=f"{int(f * 100)}% · {int(time.time() - t0)}s")
                 report()
 
             transcribe.transcribe(d / "audio.wav", tpath, cfg["whisper_model"], opts.get("language", "auto"),
                                   tcb, cancelled, cfg["whisper_engine"])
-        st["ft"] = 1.0
+        P.set(True, tr=1.0, tr_detail="done")
         check()
         if vthread is not None:
             st["phase"] = "video"
@@ -204,11 +272,12 @@ def run_project(pid: str):
                     dl.download(p["youtube_url"], d, vcb, cancelled)
         st["fv"] = 1.0
         st["merging"] = False
+        P.set(True, dl=1.0, dl_detail="done")
         tr = transcribe.load(tpath)
         # --- analyze
         cfg = settings.get_settings()
         provider = opts.get("ai_provider") or cfg["ai_provider"]
-        setp("analyzing", f"Finding the best moments ({provider})", 0.75)
+        P.set(True, "analyzing", step=f"Finding the best moments ({provider})")
         pr = db.one("SELECT duration_s FROM projects WHERE id=?", (pid,))
         prow = db.one("SELECT title, meta FROM projects WHERE id=?", (pid,)) or {}
         if (prow.get("meta") or "{}") in ("{}", ""):  # older projects: fetch the video context now
@@ -223,7 +292,7 @@ def run_project(pid: str):
 
         def acb(f, text=None):
             check()
-            setp(step=text, progress=0.75 + 0.2 * f)
+            P.analysis(f, text)
 
         picks = pick.pick_clips(tr["words"], pr["duration_s"] or tr.get("duration", 0), d / "audio.wav", opts, cfg,
                                 settings.anthropic_key(), settings.ollama_url(), acb, prow.get("title", ""),
@@ -238,21 +307,22 @@ def run_project(pid: str):
             db.ex("DELETE FROM renders WHERE clip_id=?", (old["id"],))
             (paths.DATA / "thumbs" / f"{old['id']}.jpg").unlink(missing_ok=True)
         db.ex("DELETE FROM clips WHERE project_id=?", (pid,))
-        setp(step="Generating thumbnails", progress=0.96)
-        for c in picks:
+        P.set(True, an=1.0, seo=1.0, step="Generating thumbnails")
+        for ci, c in enumerate(picks):
+            P.set(th=ci / len(picks))
             cid = db.new_id()
             th = thumb_for(cid, d / "source.mp4", (c["start"] + c["end"]) / 2)
             db.insert("clips", id=cid, project_id=pid, start_s=c["start"], end_s=c["end"], title=c["title"],
                       hook=c["hook"], score=c["score"], reason=c["reason"], hashtags=c["hashtags"],
                       description=c["description"], thumbnail_url=th, edit_spec={}, seo=c["seo"], created_at=db.now())
-        setp("ready", "Done", 1.0)
+        setp("ready", "Done", 1.0, finished_at=time.time(), tasks=[])
     except (_Cancel, dl.Cancelled, transcribe.Cancelled):
-        setp("cancelled", "Cancelled")
+        setp("cancelled", "Cancelled", finished_at=time.time())
     except pick.PickError as e:
-        setp("error", "Analyzing", error=str(e), error_code="provider_failed")
+        setp("error", "Analyzing", error=str(e), error_code="provider_failed", finished_at=time.time())
     except Exception as e:
         traceback.print_exc()
-        setp("error", None, error=str(e)[:500] or e.__class__.__name__)
+        setp("error", None, error=str(e)[:500] or e.__class__.__name__, finished_at=time.time())
 
 
 def _project_loop():
@@ -262,6 +332,35 @@ def _project_loop():
             run_project(pid)
         except Exception:
             traceback.print_exc()
+
+
+def repair_clip_titles() -> int:
+    """Idempotent: strip hashtags from clip titles and fix 'N: ...' number titles (also inside stored SEO)."""
+    from .pipeline import seo as seomod
+    n = 0
+    for c in db.q("SELECT id, title, hook, seo FROM clips"):
+        title = seomod.clean_title(seomod.fix_number_title(c["title"]))
+        hook = seomod.clean_title(c["hook"])
+        fields = {}
+        if title != c["title"]:
+            fields["title"] = title
+        if hook != c["hook"]:
+            fields["hook"] = hook
+        try:
+            sv = json.loads(c["seo"] or "{}")
+        except Exception:
+            sv = {}
+        changed = False
+        for t in sv.get("titles", []) if isinstance(sv, dict) else []:
+            fixed = seomod.fix_number_title(t["text"])
+            if fixed != t["text"]:
+                t["text"], changed = fixed, True
+        if changed:
+            fields["seo"] = sv
+        if fields:
+            db.update("clips", c["id"], **fields)
+            n += 1
+    return n
 
 
 # ------------------------------------------------------------------ face tracking / crop path
@@ -306,9 +405,18 @@ def crop_path(clip: dict) -> dict:
 
 
 # ------------------------------------------------------------------ renders
+_cancelled_renders: set = set()
+
+
+def cancel_render(rid: str):
+    """Cancel a queued/running render (used by delete ?force=1)."""
+    _cancelled_renders.add(rid)
+
+
 def run_render(rid: str):
     r = db.one("SELECT * FROM renders WHERE id=?", (rid,))
-    if not r:
+    if not r or rid in _cancelled_renders:
+        _cancelled_renders.discard(rid)
         return
     try:
         clip = db.one("SELECT * FROM clips WHERE id=?", (r["clip_id"],))
@@ -335,17 +443,25 @@ def run_render(rid: str):
         db.update("renders", rid, progress=0.1)
         prog = lambda f: db.update("renders", rid, progress=0.1 + 0.88 * f)
         try:
-            render.run(cmd, out_dur, prog)
+            render.run(cmd, out_dur, prog, lambda: rid in _cancelled_renders)
         except Exception:
+            if rid in _cancelled_renders:
+                raise
             if enc != "videotoolbox":
                 raise
             print("VideoToolbox encode failed, falling back to libx264")
-            render.run(render.swap_encoder(cmd, "x264"), out_dur, prog)
+            render.run(render.swap_encoder(cmd, "x264"), out_dur, prog, lambda: rid in _cancelled_renders)
         (paths.DATA / "renders" / f"{rid}.srt").write_text(srt)
         shutil.rmtree(work, ignore_errors=True)
         db.update("renders", rid, status="done", progress=1.0, output_url=f"/media/renders/{rid}.mp4",
                   srt_url=f"/media/renders/{rid}.srt")
     except Exception as e:
+        if rid in _cancelled_renders:  # cancelled by a delete: the row/files are removed by the caller
+            _cancelled_renders.discard(rid)
+            shutil.rmtree(paths.DATA / "tmp" / rid, ignore_errors=True)
+            for ext in ("mp4", "srt"):
+                (paths.DATA / "renders" / f"{rid}.{ext}").unlink(missing_ok=True)
+            return
         traceback.print_exc()
         db.update("renders", rid, status="error", error=str(e)[-500:])
 

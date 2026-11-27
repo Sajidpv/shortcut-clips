@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { FolderOpen, Trash2 } from "lucide-react";
+import { confirmAction } from "@/components/Confirm";
 import { fmtDate, plural } from "@/lib/format";
 import { api, mediaUrl } from "@/lib/api";
 import { Chip, Empty, ErrorBox, Thumb, toast, useAsync, Button } from "./ui";
@@ -29,7 +30,7 @@ export function ProjectGrid({ limit }: { limit?: number }) {
             </div>
           </Link>
           <Button variant="ghost" size="sm" className="absolute right-2 top-2 bg-bg/70 opacity-0 group-hover:opacity-100 focus:opacity-100" aria-label={`Delete ${p.title}`}
-            onClick={async () => { if (!confirm("Delete this project and its clips?")) return; try { await api.deleteProject(p.id); reload(); } catch (e) { toast(String(e instanceof Error ? e.message : e), { kind: "error" }); } }}><Trash2 size={14} /></Button>
+            onClick={async () => { if (!(await confirmAction({ title: "Delete this project?", body: `This also deletes its ${plural(p.clip_count, "clip")} and any exports of them.`, destructive: true }))) return; try { await api.deleteProject(p.id); reload(); } catch (e) { toast(String(e instanceof Error ? e.message : e), { kind: "error" }); } }}><Trash2 size={14} /></Button>
         </li>
       ))}
     </ul>

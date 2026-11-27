@@ -2,6 +2,7 @@ from worker import setup_mgr as sm, settings
 
 BASE = {"ffmpeg_ver": "8.1", "ytdlp_ver": "2026.11.23", "whisper_ok": True, "face_ok": True, "key_set": False,
         "claude_invalid": False, "music_ok": True,
+        "claude_code": {"bin": "/x/claude", "status": "ok", "version": "2.1"}, "openai_key": True, "gemini_key": True,
         "ollama": {"installed": True, "up": True, "models": ["qwen2.5:7b"], "model": "qwen2.5:7b"}}
 
 
@@ -17,7 +18,7 @@ def cl(**over):
 def test_all_ready():
     c = cl(key_set=True)
     assert all(i["status"] == "ok" for i in c["items"])
-    assert c["ready_providers"] == ["basic", "claude", "ollama"] and c["can_start"]
+    assert set(c["ready_providers"]) >= {"basic", "claude_api", "claude_code", "openai", "gemini", "ollama"} and c["can_start"]
 
 
 def test_ollama_states():
