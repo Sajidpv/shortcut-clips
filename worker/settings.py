@@ -13,7 +13,7 @@ DEFAULTS = {
     "ollama_model": "qwen2.5:7b",
     "claude_code_model": "sonnet",
     "openai_model": "gpt-4.1-mini",
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "gemini-3.5-flash",
     "whisper_model": os.environ.get("SC_WHISPER_MODEL", "small"),
     "ollama_keep_alive": "10m",
     "whisper_engine": "auto",
@@ -114,6 +114,9 @@ def get_settings() -> dict:
     for r in db.q("SELECT k,v FROM kv"):
         if r["k"] in DEFAULTS:
             out[r["k"]] = json.loads(r["v"])
+    # Google retired the Gemini 1.x/2.x models for new users: move saved settings to the current default.
+    if str(out.get("gemini_model") or "").startswith(("gemini-1", "gemini-2")):
+        out["gemini_model"] = DEFAULTS["gemini_model"]
     if not out["render_concurrency"]:
         out["render_concurrency"] = default_concurrency()
     if not out["ai_provider"]:

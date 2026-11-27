@@ -76,7 +76,7 @@ def test_provider_aliases_and_validation():
     assert client.put("/settings", json={"ai_provider": "claude"}).json()["ai_provider"] == "claude_api"
     client.put("/settings", json={"ai_provider": "basic"})
     st = client.get("/settings").json()
-    assert st["openai_model"] == "gpt-4.1-mini" and st["gemini_model"] == "gemini-2.5-flash"
+    assert st["openai_model"] == "gpt-4.1-mini" and st["gemini_model"] == "gemini-3.5-flash"
     assert st["claude_code_model"] == "sonnet" and "openai_key_set" in st and "gemini_key_set" in st
     assert not any("api_key" in k and not k.endswith("_set") for k in st)
 
@@ -207,9 +207,9 @@ def test_gemini_mocked_stream(monkeypatch):
     google.genai = gen
     monkeypatch.setitem(sys.modules, "google", google)
     monkeypatch.setitem(sys.modules, "google.genai", gen)
-    out = providers.gemini_json("p", {"type": "object"}, "gemini-2.5-flash", "k")
+    out = providers.gemini_json("p", {"type": "object"}, "gemini-3.5-flash", "k")
     assert out["description"] == "d"
-    assert seen["model"] == "gemini-2.5-flash" and seen["config"].response_mime_type == "application/json"
+    assert seen["model"] == "gemini-3.5-flash" and seen["config"].response_mime_type == "application/json"
 
 
 def test_provider_used_by_picker_for_seo_and_pick(monkeypatch):

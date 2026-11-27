@@ -94,7 +94,7 @@ function seed(): DB {
       { id: "a_logo1", kind: "logo", name: "logo.png", url: "/api/media/assets/logo/logo.png", duration_s: null, license_note: null },
       { id: "a_s1", kind: "sticker", name: "arrow.png", url: "/api/media/assets/sticker/arrow.png", duration_s: null, license_note: null },
     ],
-    settings: { ai_provider: "claude_api", openai_model: "gpt-4.1-mini", gemini_model: "gemini-2.5-flash", claude_model: "claude-sonnet-5-5", ollama_model: "qwen2.5:7b", whisper_model: "small", default_template: "bold_pop", default_brand_kit_id: "bk1", anthropic_key_set: true },
+    settings: { ai_provider: "claude_api", openai_model: "gpt-4.1-mini", gemini_model: "gemini-3.5-flash", claude_model: "claude-sonnet-5-5", ollama_model: "qwen2.5:7b", whisper_model: "small", default_template: "bold_pop", default_brand_kit_id: "bk1", anthropic_key_set: true },
     t0: {}, n: 10,
   };
   for (const c of clips) {
@@ -200,8 +200,8 @@ function mp(): MProv {
   return mprov;
 }
 const psave = () => { try { localStorage.setItem(PKEY, JSON.stringify(mprov)); } catch {} };
-const SUGGEST: Record<string, string[]> = { claude_api: ["claude-sonnet-5-5", "claude-opus-4-5", "claude-haiku-4-5"], claude_code: ["sonnet", "opus"], openai: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"], gemini: ["gemini-2.5-flash", "gemini-2.5-pro"] };
-const DEFMODEL: Record<string, string> = { claude_api: "claude-sonnet-5-5", claude_code: "sonnet", openai: "gpt-4.1-mini", gemini: "gemini-2.5-flash", ollama: "qwen2.5:7b" };
+const SUGGEST: Record<string, string[]> = { claude_api: ["claude-sonnet-5-5", "claude-opus-4-5", "claude-haiku-4-5"], claude_code: ["sonnet", "opus"], openai: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"], gemini: ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"] };
+const DEFMODEL: Record<string, string> = { claude_api: "claude-sonnet-5-5", claude_code: "sonnet", openai: "gpt-4.1-mini", gemini: "gemini-3.5-flash", ollama: "qwen2.5:7b" };
 function mockProviders(d: DB): ProviderState[] {
   const m = mp(), os = ollamaState(d);
   const meta: [ProviderState["id"], string, string, boolean][] = [
@@ -372,7 +372,7 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
   }
   if (R(/^\/setup\/ollama\/models\/(.+)$/) && M === "DELETE") { ms().installed = ms().installed.filter((n) => n !== decodeURIComponent(m![1])); msave(); return { ok: true }; }
   if (p === "/setup/whisper/models") { mtick(); return Object.entries(ms().whisper).map(([name, downloaded]) => ({ name, engine: "faster-whisper", size_mb: { tiny: 75, base: 145, small: 480, medium: 1500, "large-v3": 3000 }[name] ?? 500, downloaded })); }
-  if (R(/^\/setup\/(openai|gemini)\/test$/)) { const ok = !!b.api_key; return { ok, model: m![1] === "openai" ? "gpt-4.1-mini" : "gemini-2.5-flash", error: ok ? null : "Enter a key to test" }; }
+  if (R(/^\/setup\/(openai|gemini)\/test$/)) { const ok = !!b.api_key; return { ok, model: m![1] === "openai" ? "gpt-4.1-mini" : "gemini-3.5-flash", error: ok ? null : "Enter a key to test" }; }
   if (p === "/setup/claude/test") { const ok = !!(b.api_key || d.settings.anthropic_key_set); if (ok && b.api_key) { d.settings.anthropic_key_set = true; save(); } return { ok, model: d.settings.claude_model, error: ok ? null : "No API key set" }; }
   if (p === "/templates") return TEMPLATES;
   if (p === "/fonts") throw new Error("404");

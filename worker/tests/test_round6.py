@@ -27,7 +27,7 @@ def test_list_shape_and_statuses():
                 "last_test"} <= set(p)
     assert by["basic"]["status"] == "ready" and not by["basic"]["needs_key"]
     assert by["openai"]["status"] == "needs_key" and by["openai"]["needs_key"] and not by["openai"]["key_set"]
-    assert by["gemini"]["model"] == "gemini-2.5-flash" and by["claude_code"]["model"] == "sonnet"
+    assert by["gemini"]["model"] == "gemini-3.5-flash" and by["claude_code"]["model"] == "sonnet"
     assert "installed_models" in by["ollama"]
     assert client.get("/providers/nope").status_code == 404
     one = client.get("/providers/openai").json()
@@ -41,7 +41,7 @@ def test_put_config_model_and_key_never_returned_and_delete_key(tmp_path):
     assert "sk-test-123" not in json.dumps(client.get("/settings").json())
     assert "OPENAI_API_KEY" in (tmp_path / ".env").read_text()
     # only that provider's config changed
-    assert client.get("/providers/gemini").json()["model"] == "gemini-2.5-flash"
+    assert client.get("/providers/gemini").json()["model"] == "gemini-3.5-flash"
     # empty key is ignored
     assert client.put("/providers/openai", json={"api_key": "  "}).json()["key_set"]
     d = client.delete("/providers/openai/key").json()

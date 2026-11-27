@@ -20,7 +20,7 @@ LABELS = {"basic": "Basic (no AI)", "ollama": "Local (Ollama)", "claude_api": "C
           "claude_code": "Claude (your Claude plan, no API key)", "openai": "ChatGPT / OpenAI API",
           "gemini": "Google Gemini API"}
 DEFAULT_MODELS = {"claude_api": "claude-sonnet-5-5", "claude_code": "sonnet", "openai": "gpt-4.1-mini",
-                  "gemini": "gemini-2.5-flash", "ollama": "qwen2.5:7b"}
+                  "gemini": "gemini-3.5-flash", "ollama": "qwen2.5:7b"}
 CLAUDE_CODE_TIMEOUT = 240
 
 
