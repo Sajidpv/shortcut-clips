@@ -1,63 +1,63 @@
 feature,area,priority,original,clone,notes
-Paste YouTube link and start project,input,must,yes,no,S01
-Validate link (watch/youtu.be/shorts/live) and reject >3h,input,must,yes,no,S01 error state
-Choose clip length range and number of clips,input,must,yes,no,S01
-Choose transcript language (auto),input,should,yes,no,S01
-Live processing progress with steps,processing,must,yes,no,S02 SSE
-Cancel and retry processing,processing,must,yes,no,S02
-Download video via yt-dlp,processing,must,yes,no,
-Word-level transcription (Whisper),processing,must,yes,no,
-AI moment picker with Claude,ai,must,yes,no,
-AI moment picker with local Ollama (switchable),ai,must,no,no,user request
-Virality score + reason per clip,ai,must,yes,no,S03
-AI hook title + description + hashtags,ai,must,yes,no,S03 S05
-Ranked suggestion grid with hover preview,suggestions,must,yes,no,S03
-Multi-select and batch export with template,suggestions,must,yes,no,S03
-Caption on/off,captions,must,yes,no,S04
-8 caption templates,captions,must,yes,no,S04
-Caption font size colours stroke box,captions,must,yes,no,S04
-Active-word highlight animation (pop/karaoke/typewriter/bounce),captions,must,yes,no,S04
-Caption position drag + words per line + uppercase,captions,must,yes,no,S04
-Edit/hide individual caption words,captions,must,yes,no,S04
-Keyword highlight,captions,must,yes,no,S04
-Auto emoji in captions,captions,should,yes,no,S04
-Caption translation,captions,could,yes,no,
-Handle/watermark with platform icon position opacity,brand,must,yes,no,S04
-Logo image overlay,brand,must,yes,no,S04
-Brand kits saved and applied by default,brand,must,yes,no,S07
-Background music from uploads + bundled library,music,must,yes,no,S04 S08
-Music volume fade offset,music,must,yes,no,S04
-Auto-ducking music under speech,music,must,yes,no,sidechaincompress
-Text overlay layers with timing and animation,text,must,yes,no,S04
-Hook title overlay first seconds,text,must,yes,no,S04
-Aspect ratios 9:16 1:1 4:5 16:9,layout,must,yes,no,S04
-Auto face tracking reframe,layout,must,yes,no,S04
-Center crop / fit with blurred background / split,layout,must,yes,no,S04
-Progress bar,effects,must,yes,no,S04
-Auto zoom punch-ins,effects,should,yes,no,S04
-Remove silences,audio,must,yes,no,S04
-Remove filler words,audio,should,yes,no,S04
-Loudness normalise,audio,must,yes,no,S04
-Emoji/sticker overlays,extras,should,yes,no,S04
-B-roll from uploads,extras,could,yes,no,
-Transcript-based trim + drag handles + extend,trim,must,yes,no,S04
-Duplicate/split clip,trim,should,yes,no,S04
-Live preview matching render,editor,must,yes,no,S04
-Export 720p/1080p MP4,export,must,yes,no,S05
-SRT download,export,must,yes,no,S05
-Exports library with download + copy title/hashtags,export,must,yes,no,S05
-Media library uploads (music logo sticker broll),library,must,yes,no,S08
-Settings (provider models whisper key),settings,must,yes,no,S06
+Paste YouTube link and start project,input,must,yes,yes,S01
+Validate link (watch/youtu.be/shorts/live) and reject >3h,input,must,yes,yes,S01 error state
+Choose clip length range and number of clips,input,must,yes,yes,S01
+Choose transcript language (auto),input,should,yes,yes,S01
+Live processing progress with steps,processing,must,yes,yes,S02 SSE
+Cancel and retry processing,processing,must,yes,yes,S02
+Download video via yt-dlp,processing,must,yes,yes,
+Word-level transcription (Whisper),processing,must,yes,yes,
+AI moment picker with Claude,ai,must,yes,partial,built + unit-tested; never run with a real key
+AI moment picker with local Ollama (switchable),ai,must,no,partial,user request; built; Ollama not installed so never run
+Virality score + reason per clip,ai,must,yes,yes,S03
+AI hook title + description + hashtags,ai,must,yes,yes,S03 S05
+Ranked suggestion grid with hover preview,suggestions,must,yes,yes,S03
+Multi-select and batch export with template,suggestions,must,yes,yes,S03
+Caption on/off,captions,must,yes,yes,S04
+8 caption templates,captions,must,yes,yes,S04
+Caption font size colours stroke box,captions,must,yes,yes,S04
+Active-word highlight animation (pop/karaoke/typewriter/bounce),captions,must,yes,yes,S04
+Caption position drag + words per line + uppercase,captions,must,yes,yes,S04
+Edit/hide individual caption words,captions,must,yes,yes,S04
+Keyword highlight,captions,must,yes,yes,S04
+Auto emoji in captions,captions,should,yes,yes,S04
+Caption translation,captions,could,yes,no,not built
+Handle/watermark with platform icon position opacity,brand,must,yes,yes,S04
+Logo image overlay,brand,must,yes,yes,S04
+Brand kits saved and applied by default,brand,must,yes,yes,S07
+Background music from uploads + bundled library,music,must,yes,yes,S04 S08
+Music volume fade offset,music,must,yes,yes,S04
+Auto-ducking music under speech,music,must,yes,yes,sidechaincompress
+Text overlay layers with timing and animation,text,must,yes,yes,S04
+Hook title overlay first seconds,text,must,yes,yes,S04
+Aspect ratios 9:16 1:1 4:5 16:9,layout,must,yes,yes,S04
+Auto face tracking reframe,layout,must,yes,partial,S04; Haar frontal-only; YuNet + speaker tracking upgrade in progress
+Center crop / fit with blurred background / split,layout,must,yes,yes,S04
+Progress bar,effects,must,yes,yes,S04
+Auto zoom punch-ins,effects,should,yes,yes,S04
+Remove silences,audio,must,yes,yes,S04
+Remove filler words,audio,should,yes,yes,S04
+Loudness normalise,audio,must,yes,yes,S04
+Emoji/sticker overlays,extras,should,yes,yes,S04
+B-roll from uploads,extras,could,yes,partial,"worker renders it; library tab only, no editor UI"
+Transcript-based trim + drag handles + extend,trim,must,yes,yes,S04
+Duplicate/split clip,trim,should,yes,partial,S04; duplicate yes; split not built
+Live preview matching render,editor,must,yes,partial,S04; auto_face preview uses centre crop until /croppath lands
+Export 720p/1080p MP4,export,must,yes,yes,S05
+SRT download,export,must,yes,yes,S05
+Exports library with download + copy title/hashtags,export,must,yes,yes,S05
+Media library uploads (music logo sticker broll),library,must,yes,yes,S08
+Settings (provider models whisper key),settings,must,yes,yes,S06
 Pricing plans,billing,skip,yes,skip,out of scope by user request
 Credits / usage limits,billing,skip,yes,skip,out of scope by user request
 Campaigns / affiliate,marketing,skip,yes,skip,out of scope by user request
 Accounts / login / teams,auth,skip,yes,skip,local single-user tool
 Auto-post to social platforms,publishing,skip,yes,skip,later via official APIs
 Licensed music catalogue,music,skip,yes,skip,licensed content; user uploads + CC0 instead
-5 AI title options (simple/hook/clickbait/question/number) each with 2 trending hashtags,seo,must,partial,no,user request
-SEO keyword-rich description 150-300 words with CTA,seo,must,partial,no,user request
-10 popular hashtags per clip,seo,must,partial,no,user request
-10 YouTube keyword tags per clip,seo,must,no,no,user request
-Trend grounding via YouTube autocomplete,seo,must,no,no,user request
-Regenerate SEO with tone,seo,must,no,no,user request
-Copy title/description/hashtags/tags/all + download .txt,seo,must,no,no,user request
+5 AI title options (simple/hook/clickbait/question/number) each with 2 trending hashtags,seo,must,partial,yes,user request
+SEO keyword-rich description 150-300 words with CTA,seo,must,partial,yes,user request
+10 popular hashtags per clip,seo,must,partial,yes,user request
+10 YouTube keyword tags per clip,seo,must,no,yes,user request
+Trend grounding via YouTube autocomplete,seo,must,no,yes,user request
+Regenerate SEO with tone,seo,must,no,yes,user request
+Copy title/description/hashtags/tags/all + download .txt,seo,must,no,yes,user request
