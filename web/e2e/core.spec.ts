@@ -43,6 +43,15 @@ test("core flow in mock mode", async ({ page }) => {
   await expect.poll(() => cap.evaluate((el) => getComputedStyle(el.firstElementChild!).fontFamily)).not.toBe(before);
   await expect(page.getByTestId("save-status")).toHaveText(/Saved/, { timeout: 5000 });
 
+  // generate and select a thumbnail
+  await page.getByTestId("tab-thumbnail").click();
+  await page.getByTestId("generate-thumbnails").click();
+  await expect(page.getByTestId("thumbnail-suggestion-0")).toBeVisible();
+  await expect(page.getByTestId("thumbnail-suggestion-5")).toBeVisible();
+  await page.getByTestId("thumbnail-suggestion-2").click();
+  await expect(page.getByTestId("thumbnail-suggestion-2")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByAltText("Current clip thumbnail")).toHaveAttribute("src", /^data:image\/svg\+xml/);
+
   // drag caption
   const b0 = await cap.boundingBox();
   await page.mouse.move(b0!.x + b0!.width / 2, b0!.y + b0!.height / 2);

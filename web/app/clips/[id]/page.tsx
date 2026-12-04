@@ -2,7 +2,7 @@
 import { use, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Download, FileText, MoreHorizontal, LayoutTemplate, Music, Palette, Redo2, Scissors, Smile, Sparkles, Type, Undo2, Volume2, Captions, Search } from "lucide-react";
+import { ArrowLeft, Download, FileText, MoreHorizontal, LayoutTemplate, Music, Palette, Redo2, Scissors, Smile, Sparkles, Type, Undo2, Volume2, Captions, Search, Image } from "lucide-react";
 import { api, watchRender } from "@/lib/api";
 import { useEditor, usePlayer, seekAbs, useSeo } from "@/lib/editorStore";
 import { withDefaults, FALLBACK_FONTS } from "@/lib/editSpec";
@@ -15,6 +15,7 @@ import { AudioPanel, BrandPanel, CaptionsPanel, EffectsPanel, LayoutPanel, Music
 import { SectionBar, resetAll, sectionShortcut } from "@/components/editor/SectionBar";
 import { isModified, pickSection, same, SPEC_SECTIONS, type Original } from "@/lib/sections";
 import { ClipSwitcher } from "@/components/editor/ClipSwitcher";
+import { ThumbnailPanel } from "@/components/editor/ThumbnailPanel";
 import { confirmAction } from "@/components/Confirm";
 import type { Render } from "@/lib/types";
 
@@ -22,6 +23,7 @@ const TABS = [
   ["captions", "Captions", Captions, CaptionsPanel], ["brand", "Brand", Palette, BrandPanel], ["music", "Music", Music, MusicPanel],
   ["text", "Text", Type, TextPanel], ["stickers", "Stickers", Smile, StickersPanel], ["layout", "Layout", LayoutTemplate, LayoutPanel],
   ["effects", "Effects", Sparkles, EffectsPanel], ["audio", "Audio", Volume2, AudioPanel], ["trim", "Trim", Scissors, TrimPanel], ["seo", "SEO", Search, SeoPanel],
+  ["thumbnail", "Thumbnail", Image, ThumbnailPanel],
 ] as const;
 
 type Save = "saved" | "saving" | "error";
@@ -46,6 +48,7 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
   const [tab, setTab] = useState<(typeof TABS)[number][0] | "transcript">("captions");
   const [drawer, setDrawer] = useState(false);
   const [title, setTitle] = useState(clip.title);
+  const [thumbnailUrl, setThumbnailUrl] = useState(clip.thumbnail_url);
   const [save, setSave] = useState<Save>("saved");
   const [render, setRender] = useState<Render | null>(null);
   const ready = useEditor((s) => s.spec !== null);
@@ -148,6 +151,7 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
   const data = {
     clipId: id, projectId: clip.project_id, templates: templates.data || [], fonts: fonts.data?.map((f) => f.id) || FALLBACK_FONTS,
     kits: kits.data || [], assets: assets.data || [], reloadAssets: assets.reload, reloadKits: kits.reload, words, setTitle: (t: string) => { titleDirty.current = true; setTitle(t); }, title, defaults: defaultsSpec, original: origin,
+    thumbnailUrl, setThumbnailUrl,
     maxEnd: words.length ? words[words.length - 1].e + 1 : 1e6,
   };
   const transcript = tr.loading ? <div className="p-4"><div className="skeleton h-40 rounded-lg" /></div> : tr.error ? <div className="p-4"><ErrorBox message={tr.error} onRetry={tr.reload} /></div> : ready && <TranscriptPanel title={title} onTitle={(t) => { titleDirty.current = true; setTitle(t); }} />;
@@ -184,8 +188,8 @@ function Editor({ id, clip }: { id: string; clip: NonNullable<ReturnType<typeof 
             ))}
             <button onClick={() => setTab("transcript")} aria-pressed={tab === "transcript"} data-testid="tab-transcript" className={`flex min-h-11 min-w-16 shrink-0 flex-col items-center gap-1 rounded-lg py-2 text-[11px] font-medium sm:hidden ${tab === "transcript" ? "bg-surface2 text-accent" : "text-muted"}`}><FileText size={18} />Transcript</button>
           </nav>
-          <div className="order-3 w-full shrink-0 border-line bg-surface sm:order-2 sm:w-72 sm:overflow-y-auto sm:border-r" data-testid="panel" onKeyDown={(e) => { if (tab !== "transcript") sectionShortcut(e, tab as import("@/lib/sections").SectionKey); }}>
-            {phone && tab === "transcript" ? <div className="h-[60vh]">{transcript}</div> : ready && Panel && <><SectionBar sec={tab as import("@/lib/sections").SectionKey} /><Panel /></>}
+          <div className="order-3 w-full shrink-0 border-line bg-surface sm:order-2 sm:w-72 sm:overflow-y-auto sm:border-r" data-testid="panel" onKeyDown={(e) => { if (tab !== "transcript" && tab !== "thumbnail") sectionShortcut(e, tab as import("@/lib/sections").SectionKey); }}>
+            {phone && tab === "transcript" ? <div className="h-[60vh]">{transcript}</div> : ready && Panel && <>{tab !== "thumbnail" && <SectionBar sec={tab as import("@/lib/sections").SectionKey} />}<Panel /></>}
           </div>
           <div className="sticky top-0 z-20 order-1 flex h-[55vh] min-w-0 shrink-0 flex-col bg-bg sm:static sm:order-3 sm:h-auto sm:flex-1 sm:shrink">
             <div className="min-h-0 flex-1 p-2 sm:p-4">{ready && <Preview pid={clip.project_id} clipId={id} allWords={words} assets={data.assets} />}</div>

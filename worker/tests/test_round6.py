@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -161,6 +163,39 @@ def test_original_backfill_and_clip_json_and_duplicate():
     assert dup["original"]["title"] == "Old title"
     listed = client.get("/projects/rp5/clips").json()
     assert all(c["original"] for c in listed)
+
+
+def test_clip_thumbnail_suggestions_can_be_selected_and_are_cleaned(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "DATA", tmp_path)
+    db.init()
+    mk_project_with_clip("thumb-project", "thumb-clip")
+    source = tmp_path / "projects" / "thumb-project" / "source.mp4"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"video")
+
+    def fake_ffmpeg(command, **kwargs):
+        Path(command[-1]).write_bytes(b"jpeg")
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(main.subprocess, "run", fake_ffmpeg)
+    response = client.post("/clips/thumb-clip/thumbnail-suggestions")
+    assert response.status_code == 200
+    suggestions = response.json()["suggestions"]
+    assert len(suggestions) == 6
+    assert [s["index"] for s in suggestions] == list(range(6))
+    assert all(0 < s["time_s"] < 30 for s in suggestions)
+    assert client.get(suggestions[2]["url"]).content == b"jpeg"
+
+    assert client.post("/clips/thumb-clip/thumbnail", json={"index": 6}).status_code == 400
+    selected = client.post("/clips/thumb-clip/thumbnail", json={"index": 2})
+    assert selected.status_code == 200
+    assert selected.json()["thumbnail_url"].startswith("/media/thumbs/thumb-clip.jpg?v=")
+    assert (tmp_path / "thumbs" / "thumb-clip.jpg").read_bytes() == b"jpeg"
+    assert client.get(selected.json()["thumbnail_url"]).content == b"jpeg"
+
+    assert client.delete("/clips/thumb-clip").status_code == 200
+    assert not (tmp_path / "thumbs" / "thumb-clip.jpg").exists()
+    assert not (tmp_path / "thumbs" / "thumb-clip-suggestions").exists()
 
 
 def test_defaults_endpoint_uses_original_template_and_kit():

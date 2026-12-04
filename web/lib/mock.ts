@@ -223,6 +223,14 @@ function mockProviders(d: DB): ProviderState[] {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clipOf = (d: DB, id: string) => { const c = d.clips[id]; if (!c) throw new Error("Clip not found"); return c; };
+const mockThumbnailUrl = (time: number) => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="854"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#334155"/><stop offset="1" stop-color="#111827"/></linearGradient></defs><rect width="480" height="854" fill="url(#g)"/><text x="24" y="790" fill="white" font-size="32">Frame at ${time}s</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+};
+const mockThumbnailSuggestions = (c: Clip) => Array.from({ length: 6 }, (_, index) => {
+  const time_s = +(c.start_s + (c.end_s - c.start_s) * (index + 1) / 7).toFixed(2);
+  return { index, time_s, url: mockThumbnailUrl(time_s) };
+});
 const enrich = (d: DB, r: Render): Render => { const c = d.clips[r.clip_id]; return { ...r, seo: c?.seo, title: c?.seo ? c.seo.titles[c.seo.selected_title]?.text : c?.title, hashtags: c?.hashtags, description: c?.description }; };
 
 function newRender(d: DB, clip_id: string, spec?: unknown): Render & { _t0: number } {
@@ -268,6 +276,17 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
     if (i < 0) throw new Error("Project not found");
     if (M === "DELETE") { d.projects.splice(i, 1); save(); return { ok: true }; }
     return tick(d.projects[i], d);
+  }
+  if (R(/^\/clips\/([^/]+)\/thumbnail-suggestions$/) && M === "POST") {
+    return { suggestions: mockThumbnailSuggestions(clipOf(d, m![1])) };
+  }
+  if (R(/^\/clips\/([^/]+)\/thumbnail$/) && M === "POST") {
+    const c = clipOf(d, m![1]);
+    const index = b.index;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= 6) throw new Error("Thumbnail index must be an integer from 0 to 5.");
+    c.thumbnail_url = mockThumbnailSuggestions(c)[index].url;
+    save();
+    return c;
   }
   if (R(/^\/clips\/([^/]+)\/duplicate$/)) {
     const c = clipOf(d, m![1]); const id = `c${++d.n}`;

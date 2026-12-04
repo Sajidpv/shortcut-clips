@@ -20,6 +20,7 @@ In Terminal, go to the project folder and run:
 ```bash
 cd path/to/shortcut-clips
 ./run.sh
+ollama serve
 ```
 
 Or, in Finder, **double-click `Shortcut Clips.command`**. If macOS says it "cannot be opened", right-click the file,
@@ -86,7 +87,8 @@ transcript text and the video title, never the video itself.
 Click a clip to open the editor.
 
 - **Left tool bar**: Captions (pick one of 8 templates), Brand (handle and logo), Music, Text, Stickers, Layout
-  (aspect ratio and face tracking), Effects, Audio (remove silences and "ums"), Trim, SEO.
+  (aspect ratio and face tracking), Effects, Audio (remove silences and "ums"), Trim, SEO, and Thumbnail (generate
+  and choose a frame).
 - **Middle**: the live preview. Drag captions, text and stickers to move them.
 - **Right**: the transcript. Click a word to jump there, Shift-click to set the clip start, Alt-click to set the end,
   double-click to fix a word.

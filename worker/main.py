@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -332,6 +333,7 @@ def delete_clip_files(cid):
             (paths.DATA / "renders" / f"{r['id']}.{ext}").unlink(missing_ok=True)
     db.ex("DELETE FROM renders WHERE clip_id=?", (cid,))
     (paths.DATA / "thumbs" / f"{cid}.jpg").unlink(missing_ok=True)
+    shutil.rmtree(paths.DATA / "thumbs" / f"{cid}-suggestions", ignore_errors=True)
 
 
 @app.get("/projects/{pid}/transcript")
@@ -378,6 +380,62 @@ def defaults(clip_id: str | None = None):
 @app.get("/clips/{cid}")
 def clip(cid: str):
     return clip_json(get_clip(cid), True)
+
+
+@app.post("/clips/{cid}/thumbnail-suggestions")
+def thumbnail_suggestions(cid: str):
+    c = get_clip(cid)
+    start, end = float(c["start_s"]), float(c["end_s"])
+    if start < 0 or end - start < 1:
+        err(400, "This clip needs a valid trim range before thumbnail suggestions can be generated.")
+    source = paths.DATA / "projects" / c["project_id"] / "source.mp4"
+    if not source.is_file():
+        err(404, "The source video is unavailable.")
+
+    count = 6
+    directory = paths.DATA / "thumbs" / f"{cid}-suggestions"
+    directory.mkdir(parents=True, exist_ok=True)
+    suggestions = []
+    for index in range(count):
+        at = start + (end - start) * (index + 1) / (count + 1)
+        output = directory / f"{index}.jpg"
+        try:
+            result = subprocess.run(
+                [paths.FFMPEG, "-y", "-loglevel", "error", "-ss", f"{at:.3f}", "-i", str(source),
+                 "-frames:v", "1", "-vf", "scale=480:-2", str(output)],
+                capture_output=True, text=True, timeout=30,
+            )
+        except FileNotFoundError:
+            err(503, "ffmpeg is unavailable; install or configure ffmpeg to generate thumbnails.")
+        except subprocess.TimeoutExpired:
+            err(504, "Timed out while generating thumbnail suggestions.")
+        if result.returncode or not output.is_file() or output.stat().st_size == 0:
+            detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "ffmpeg produced no image."
+            err(500, f"Could not generate thumbnail suggestion {index + 1}: {detail}")
+        suggestions.append({
+            "index": index,
+            "time_s": round(at, 2),
+            "url": f"/media/thumbs/{cid}-suggestions/{index}.jpg?v={output.stat().st_mtime_ns}",
+        })
+    return {"suggestions": suggestions}
+
+
+@app.post("/clips/{cid}/thumbnail")
+def select_thumbnail(cid: str, body: dict):
+    get_clip(cid)
+    index = body.get("index")
+    if type(index) is not int or not 0 <= index < 6:
+        err(400, "Thumbnail index must be an integer from 0 to 5.")
+    source = paths.DATA / "thumbs" / f"{cid}-suggestions" / f"{index}.jpg"
+    if not source.is_file():
+        err(409, "Generate thumbnail suggestions before selecting one.")
+    destination = paths.DATA / "thumbs" / f"{cid}.jpg"
+    try:
+        shutil.copyfile(source, destination)
+    except OSError as e:
+        err(500, f"Could not save the selected thumbnail: {e}")
+    db.update("clips", cid, thumbnail_url=f"/media/thumbs/{cid}.jpg?v={destination.stat().st_mtime_ns}")
+    return clip_json(get_clip(cid))
 
 
 def apply_template(saved: dict, tid: str) -> dict:

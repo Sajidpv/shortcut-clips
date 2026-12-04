@@ -48,6 +48,8 @@ export const api = {
   clips: (pid: string) => req<Clip[]>("GET", `/projects/${pid}/clips`),
   clip: (id: string) => req<Clip & { edit_spec: EditSpec }>("GET", `/clips/${id}`),
   patchClip: (id: string, b: { edit_spec?: DeepPartial<EditSpec> | Record<string, unknown>; title?: string; hook?: string; seo?: import("./types").Seo; selected_title?: number }) => req<Clip & { edit_spec: EditSpec }>("PATCH", `/clips/${id}`, b),
+  thumbnailSuggestions: (id: string) => req<{ suggestions: import("./types").ThumbnailSuggestion[] }>("POST", `/clips/${id}/thumbnail-suggestions`),
+  selectThumbnail: (id: string, index: number) => req<Clip>("POST", `/clips/${id}/thumbnail`, { index }),
   regenSeo: (id: string, b: { tone?: import("./types").SeoTone; language?: string; ai_provider?: string }) => req<import("./types").Seo>("POST", `/clips/${id}/seo`, b),
   cropPath: async (id: string, aspect: string): Promise<import("./crop").CropPath | null> => { try { return await req("GET", `/clips/${id}/croppath?aspect=${encodeURIComponent(aspect)}`); } catch { return null; } },
   duplicateClip: (id: string) => req<Clip>("POST", `/clips/${id}/duplicate`),
