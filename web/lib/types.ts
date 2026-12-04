@@ -68,6 +68,7 @@ export interface Clip {
   edit_spec?: EditSpec; original?: { start_s: number; end_s: number; title: string; hook: string; seo?: Seo | null }; seo?: Seo; selected_title?: number;
 }
 export interface ThumbnailSuggestion { index: number; time_s: number; url: string }
+export type ThumbnailProvider = "openai" | "gemini";
 export interface Render {
   id: string; clip_id: string; status: "queued" | "rendering" | "done" | "error";
   progress: number; output_url: string | null; srt_url: string | null; error: string | null;

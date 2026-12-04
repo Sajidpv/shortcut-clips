@@ -1,4 +1,6 @@
+import base64
 import json
+import io
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -196,6 +198,96 @@ def test_clip_thumbnail_suggestions_can_be_selected_and_are_cleaned(tmp_path, mo
     assert client.delete("/clips/thumb-clip").status_code == 200
     assert not (tmp_path / "thumbs" / "thumb-clip.jpg").exists()
     assert not (tmp_path / "thumbs" / "thumb-clip-suggestions").exists()
+
+
+@pytest.mark.parametrize(("provider", "key_method", "generator"), [
+    ("openai", "openai_key", "generate_openai_thumbnail"),
+    ("gemini", "gemini_key", "generate_gemini_thumbnail"),
+])
+def test_ai_thumbnail_generation_uses_selected_frame_and_saves_result(
+    tmp_path, monkeypatch, provider, key_method, generator,
+):
+    monkeypatch.setattr(paths, "DATA", tmp_path)
+    db.init()
+    mk_project_with_clip("ai-thumb-project", "ai-thumb-clip")
+    reference = tmp_path / "thumbs" / "ai-thumb-clip-suggestions" / "4.jpg"
+    reference.parent.mkdir(parents=True, exist_ok=True)
+    reference.write_bytes(b"selected frame")
+    output = io.BytesIO()
+    main.Image.new("RGB", (128, 256), "red").save(output, format="JPEG")
+    captured = {}
+
+    def fake_generate(path, prompt):
+        captured.update(path=path, prompt=prompt)
+        return output.getvalue()
+
+    monkeypatch.setattr(settings, key_method, lambda: "test-key")
+    monkeypatch.setattr(main, generator, fake_generate)
+    prompt = "Create a viral thumbnail for the selected title."
+    response = client.post("/clips/ai-thumb-clip/thumbnail/generate",
+                           json={"index": 4, "provider": provider, "prompt": prompt})
+
+    assert response.status_code == 200
+    assert captured == {"path": reference, "prompt": prompt}
+    assert response.json()["thumbnail_url"].startswith("/media/thumbs/ai-thumb-clip.jpg?v=")
+    with main.Image.open(tmp_path / "thumbs" / "ai-thumb-clip.jpg") as image:
+        assert image.size == (128, 256)
+        assert image.getpixel((0, 0))[0] > 200
+
+
+def test_ai_thumbnail_generation_requires_key_and_selected_reference(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "DATA", tmp_path)
+    db.init()
+    mk_project_with_clip("ai-thumb-missing-project", "ai-thumb-missing-clip")
+    monkeypatch.setattr(settings, "openai_key", lambda: "")
+    no_key = client.post("/clips/ai-thumb-missing-clip/thumbnail/generate",
+                         json={"index": 0, "provider": "openai", "prompt": "make a thumbnail"})
+    assert no_key.status_code == 400
+    monkeypatch.setattr(settings, "openai_key", lambda: "test-key")
+    no_reference = client.post("/clips/ai-thumb-missing-clip/thumbnail/generate",
+                               json={"index": 0, "provider": "openai", "prompt": "make a thumbnail"})
+    assert no_reference.status_code == 409
+
+
+def test_openai_image_edit_sends_selected_image_and_decodes_result(tmp_path, monkeypatch):
+    import openai
+
+    reference = tmp_path / "frame.jpg"
+    reference.write_bytes(b"selected jpeg")
+    captured = {}
+
+    class FakeImages:
+        def edit(self, **kwargs):
+            image_name, image, mime_type = kwargs["image"]
+            captured.update(kwargs, image_name=image_name, image_bytes=image.read(), mime_type=mime_type)
+            return SimpleNamespace(data=[SimpleNamespace(b64_json=base64.b64encode(b"generated jpeg").decode())])
+
+    monkeypatch.setattr(settings, "openai_key", lambda: "test-key")
+    monkeypatch.setattr(openai, "OpenAI", lambda **kwargs: SimpleNamespace(images=FakeImages()))
+    assert main.generate_openai_thumbnail(reference, "prompt") == b"generated jpeg"
+    assert captured["image_name"] == "frame.jpg" and captured["image_bytes"] == b"selected jpeg"
+    assert captured["mime_type"] == "image/jpeg" and captured["prompt"] == "prompt"
+    assert captured["model"] == "gpt-image-2.6-sunburst" and captured["size"] == "1024x1536"
+
+
+def test_gemini_image_edit_sends_selected_image_and_extracts_output(tmp_path, monkeypatch):
+    from google import genai
+
+    reference = tmp_path / "frame.jpg"
+    reference.write_bytes(b"selected jpeg")
+    captured = {}
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured.update(kwargs)
+            part = SimpleNamespace(inline_data=SimpleNamespace(data=b"generated png"))
+            return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
+
+    monkeypatch.setattr(settings, "gemini_key", lambda: "test-key")
+    monkeypatch.setattr(genai, "Client", lambda **kwargs: SimpleNamespace(models=FakeModels()))
+    assert main.generate_gemini_thumbnail(reference, "prompt") == b"generated png"
+    assert captured["model"] == "gemini-3.1-flash-image" and captured["contents"][1] == "prompt"
+    assert captured["contents"][0].inline_data.data == b"selected jpeg"
 
 
 def test_defaults_endpoint_uses_original_template_and_kit():

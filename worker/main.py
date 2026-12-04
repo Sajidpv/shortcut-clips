@@ -1,5 +1,8 @@
 """FastAPI app: uvicorn worker.main:app --port 8787"""
 import asyncio
+import base64
+import binascii
+import io
 import json
 import os
 import re
@@ -13,6 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from PIL import Image
 
 from . import assets, db, jobs, paths, settings
 from .pipeline import download as dl
@@ -434,6 +438,98 @@ def select_thumbnail(cid: str, body: dict):
         shutil.copyfile(source, destination)
     except OSError as e:
         err(500, f"Could not save the selected thumbnail: {e}")
+    db.update("clips", cid, thumbnail_url=f"/media/thumbs/{cid}.jpg?v={destination.stat().st_mtime_ns}")
+    return clip_json(get_clip(cid))
+
+
+def generate_openai_thumbnail(reference: Path, prompt: str) -> bytes:
+    import openai
+
+    client = openai.OpenAI(api_key=settings.openai_key(), timeout=180)
+    try:
+        with reference.open("rb") as image:
+            response = client.images.edit(
+                image=(reference.name, image, "image/jpeg"),
+                prompt=prompt,
+                model="gpt-image-2.6-sunburst",
+                size="1024x1536",
+                quality="medium",
+                output_format="jpeg",
+            )
+    except openai.APIError as e:
+        err(502, f"OpenAI image generation failed: {e}")
+    if not response.data or not response.data[0].b64_json:
+        err(502, "OpenAI did not return a generated thumbnail.")
+    try:
+        return base64.b64decode(response.data[0].b64_json, validate=True)
+    except (binascii.Error, ValueError):
+        err(502, "OpenAI returned an invalid image response.")
+
+
+def generate_gemini_thumbnail(reference: Path, prompt: str) -> bytes:
+    from google import genai
+    from google.genai import errors as genai_errors
+    from google.genai import types
+
+    client = genai.Client(api_key=settings.gemini_key(), http_options={"timeout": 180000})
+    try:
+        response = client.models.generate_content(
+            model="gemini-3.1-flash-image",
+            contents=[
+                types.Part.from_bytes(data=reference.read_bytes(), mime_type="image/jpeg"),
+                prompt,
+            ],
+            config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+        )
+    except genai_errors.APIError as e:
+        err(502, f"Gemini image generation failed: {e}")
+    for candidate in response.candidates or []:
+        for part in (candidate.content.parts if candidate.content else []) or []:
+            if part.inline_data and part.inline_data.data:
+                return part.inline_data.data
+    err(502, "Gemini did not return a generated thumbnail.")
+
+
+@app.post("/clips/{cid}/thumbnail/generate")
+def generate_clip_thumbnail(cid: str, body: dict):
+    c = get_clip(cid)
+    provider = body.get("provider")
+    if provider not in ("openai", "gemini"):
+        err(400, "Choose OpenAI or Gemini to generate a thumbnail.")
+    prompt = body.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000:
+        err(400, "Thumbnail prompt must contain 1-2000 characters.")
+    index = body.get("index")
+    if type(index) is not int or not 0 <= index < 6:
+        err(400, "Thumbnail index must be an integer from 0 to 5.")
+
+    key = settings.openai_key() if provider == "openai" else settings.gemini_key()
+    if not key:
+        err(400, f"No {provider.title()} API key set. Add it in Settings before generating an image.")
+    reference = paths.DATA / "thumbs" / f"{cid}-suggestions" / f"{index}.jpg"
+    if not reference.is_file():
+        err(409, "Generate thumbnail suggestions and select a frame before generating an image.")
+
+    generated = generate_openai_thumbnail(reference, prompt.strip()) if provider == "openai" \
+        else generate_gemini_thumbnail(reference, prompt.strip())
+
+    try:
+        with Image.open(io.BytesIO(generated)) as image:
+            if image.width < 64 or image.height < 64:
+                err(502, "The generated thumbnail image is too small to use.")
+            image_bytes = io.BytesIO()
+            image.convert("RGB").save(image_bytes, format="JPEG", quality=92)
+    except (Image.UnidentifiedImageError, OSError):
+        err(502, "The image provider returned an invalid thumbnail.")
+
+    destination = paths.DATA / "thumbs" / f"{cid}.jpg"
+    temporary = paths.DATA / "thumbs" / f"{cid}-generated.tmp"
+    try:
+        temporary.write_bytes(image_bytes.getvalue())
+        os.replace(temporary, destination)
+    except OSError as e:
+        temporary.unlink(missing_ok=True)
+        err(500, f"Could not save the generated thumbnail: {e}")
     db.update("clips", cid, thumbnail_url=f"/media/thumbs/{cid}.jpg?v={destination.stat().st_mtime_ns}")
     return clip_json(get_clip(cid))
 

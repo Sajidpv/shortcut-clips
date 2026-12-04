@@ -87,8 +87,10 @@ transcript text and the video title, never the video itself.
 Click a clip to open the editor.
 
 - **Left tool bar**: Captions (pick one of 8 templates), Brand (handle and logo), Music, Text, Stickers, Layout
-  (aspect ratio and face tracking), Effects, Audio (remove silences and "ums"), Trim, SEO, and Thumbnail (generate
-  and choose a frame).
+  (aspect ratio and face tracking), Effects, Audio (remove silences and "ums"), Trim, SEO, and Thumbnail.
+- **Thumbnail**: Generate six frame suggestions and choose one. View or download the selected frame, then copy or
+  download a prompt to use with ChatGPT or Gemini. Or generate an image in the app with your configured OpenAI or
+  Gemini API key. The selected frame and prompt are sent to that provider, and image-generation charges may apply.
 - **Middle**: the live preview. Drag captions, text and stickers to move them.
 - **Right**: the transcript. Click a word to jump there, Shift-click to set the clip start, Alt-click to set the end,
   double-click to fix a word.

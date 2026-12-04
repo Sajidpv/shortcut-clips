@@ -288,6 +288,14 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
     save();
     return c;
   }
+  if (R(/^\/clips\/([^/]+)\/thumbnail\/generate$/) && M === "POST") {
+    const c = clipOf(d, m![1]);
+    const index = b.index;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= 6) throw new Error("Select a suggested frame first.");
+    c.thumbnail_url = mockThumbnailSuggestions(c)[index].url;
+    save();
+    return c;
+  }
   if (R(/^\/clips\/([^/]+)\/duplicate$/)) {
     const c = clipOf(d, m![1]); const id = `c${++d.n}`;
     d.clips[id] = { ...JSON.parse(JSON.stringify(c)), id, title: c.title + " (copy)" }; save(); return d.clips[id];

@@ -51,6 +51,14 @@ test("core flow in mock mode", async ({ page }) => {
   await page.getByTestId("thumbnail-suggestion-2").click();
   await expect(page.getByTestId("thumbnail-suggestion-2")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByAltText("Current clip thumbnail")).toHaveAttribute("src", /^data:image\/svg\+xml/);
+  await expect(page.getByTestId("download-selected-frame")).toHaveAttribute("download", /thumbnail-frame-.*_c1\.jpg/);
+  await expect(page.getByTestId("download-thumbnail-prompt")).toHaveAttribute("download", /thumbnail-prompt-.*_c1\.txt/);
+  await expect(page.getByTestId("open-chatgpt")).toHaveAttribute("href", "https://chatgpt.com/");
+  await expect(page.getByTestId("open-gemini")).toHaveAttribute("href", "https://gemini.google.com/app");
+  await expect(page.getByLabel("Thumbnail prompt")).toHaveValue(/viral, clickbait YouTube Shorts thumbnail/);
+  await page.getByTestId("generate-ai-thumbnail").click();
+  await expect(page.getByText("AI thumbnail generated and saved")).toBeVisible();
+  await expect(page.getByTestId("download-current-thumbnail")).toBeVisible();
 
   // drag caption
   const b0 = await cap.boundingBox();
