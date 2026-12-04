@@ -16,7 +16,8 @@ import { TaskButton } from "@/components/SetupBits";
 import { providerStatus } from "@/components/ProviderToggle";
 import type { Health, Project, ProviderId } from "@/lib/types";
 
-const STEPS = [["downloading", "Downloading"], ["transcribing", "Transcribing"], ["analyzing", "Finding best moments"]] as const;
+const STEPS = [["downloading", "Downloading"], ["transcribing", "Transcribing"], ["analyzing", "Finding best moments"], ["rendering", "Creating mashup"]] as const;
+const SPLIT_STEPS = [["downloading", "Downloading"], ["rendering", "Creating parts"]] as const;
 
 export default function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -31,7 +32,10 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
 
   if (err) return <div className="p-10"><ErrorBox message={err} /></div>;
   if (!project) return <div className="p-10"><div className="skeleton h-40 max-w-3xl rounded-xl" /></div>;
-  if (project.status === "ready") return <Suggestions project={project} onRepick={(p) => { setProject(p); setGen((g) => g + 1); }} />;
+  if (project.status === "ready") return project.output_mode === "mashup"
+    ? <MashupResult project={project} />
+    : project.output_mode === "split" ? <SplitResult project={project} />
+    : <Suggestions project={project} onRepick={(p) => { setProject(p); setGen((g) => g + 1); }} />;
   return <Processing project={project} onChange={(p) => { setProject(p); setGen((g) => g + 1); }} />;
 }
 
@@ -89,7 +93,10 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
   }, [project.progress, project.step]);
   useEffect(() => { if (project.status === "error") { api.health().then(setHealth).catch(() => {}); api.settings().then((st) => { setCur(st.ai_provider); setOllamaModel(st.ollama_model); }).catch(() => {}); } }, [project.status]);
   const retry = async (prov?: ProviderId) => {
-    if (!(await confirmAction({ title: "Retry this project?", body: "This replaces its clips. Any edits you made to them will be lost.", summary: [`${plural(project.clip_count || 0, "clip")} will be replaced`, prov ? `AI provider: ${PNAME(prov)}` : "Same AI provider", "The downloaded video and transcript are reused"], confirmLabel: "Retry", destructive: true }))) return;
+    const body = project.output_mode === "mashup" ? "This will recreate the mashup from the selected moments." : project.output_mode === "split" ? "This will recreate the video parts." : "This replaces its clips. Any edits you made to them will be lost.";
+    const replaced = project.output_mode === "mashup" ? "The mashup will be replaced" : project.output_mode === "split" ? `${project.split_count || 0} parts will be replaced` : `${plural(project.clip_count || 0, "clip")} will be replaced`;
+    const sourceNote = project.output_mode === "split" ? "The downloaded video is reused" : "The downloaded video and transcript are reused";
+    if (!(await confirmAction({ title: "Retry this project?", body, summary: [replaced, prov ? `AI provider: ${PNAME(prov)}` : "Same AI provider", sourceNote], confirmLabel: "Retry", destructive: true }))) return;
     setBusy(true); try { onChange(await api.retryProject(project.id, prov)); } catch (e) { toast(e instanceof Error ? e.message : String(e), { kind: "error" }); } setBusy(false); };
   const others = PROVIDERS.map((p) => p.id).filter((p) => p !== (cur ? canon(cur) : null) && providerStatus(health, p).available);
   const setupFix = project.status === "error" && (project.error_code === "model_missing" || project.error_code === "provider_not_ready" || /ollama pull/i.test(project.error || ""));
@@ -97,7 +104,8 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
   const failed0 = project.status === "error" || project.status === "cancelled";
   const smooth = useSmoothed(project.progress, !failed0, project.id);
   const stepText = project.step && !/^(queued|downloading|transcribing|analyzing|error|ready)$/.test(project.step) ? project.step : null;
-  const idx = STEPS.findIndex(([k]) => k === project.status);
+  const steps = project.output_mode === "split" ? SPLIT_STEPS : project.output_mode === "mashup" ? STEPS : STEPS.slice(0, 3);
+  const idx = steps.findIndex(([k]) => k === project.status);
   const failed = project.status === "error" || project.status === "cancelled";
   return (
     <div className="mx-auto max-w-3xl p-4 sm:p-6 md:p-10">
@@ -107,7 +115,7 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
           <h1 className="truncate text-xl font-bold">{project.title}</h1>
           <p className="truncate text-sm text-muted">{project.youtube_url}</p>
           <div className="mt-5 flex items-center gap-2" aria-label="Progress steps">
-            {STEPS.map(([k, label], i) => {
+            {steps.map(([k, label], i) => {
               const done = !failed && (idx > i);
               const cur = !failed && idx === i;
               return (
@@ -131,7 +139,7 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
         </div>
       </div>
       {project.status === "error" && <div className="mt-4 space-y-2"><ErrorBox message={project.error || "Processing failed."} />{setupFix && ollamaModel && <div className="rounded-lg border border-line bg-surface p-3" data-testid="inline-fix"><p className="mb-2 text-sm">Fix it here:</p><TaskButton kind="ollama_pull" model={ollamaModel} label={`Download ${ollamaModel}`} testId="err-pull" /></div>}
-        <p className="text-xs text-muted">Retrying reuses the downloaded video and transcript, so it is quick.</p></div>}
+        <p className="text-xs text-muted">{project.output_mode === "split" ? "Retrying reuses the downloaded video, so it is quick." : "Retrying reuses the downloaded video and transcript, so it is quick."}</p></div>}
       {project.status === "cancelled" && <p className="mt-4 text-sm text-muted">This project was cancelled.</p>}
       <div className="mt-4 flex gap-2">
         {!failed && <Button onClick={async () => { if (await confirmAction({ title: "Cancel processing?", body: "Work done so far will be kept where possible, and you can retry later.", confirmLabel: "Cancel processing", cancelLabel: "Keep going", destructive: true })) onChange(await api.cancelProject(project.id)); }}><X size={16} /> Cancel</Button>}
@@ -145,6 +153,64 @@ function Processing({ project, onChange }: { project: Project; onChange: (p: Pro
         })()}
         <Link href="/"><Button variant="ghost">Back</Button></Link>
       </div>
+    </div>
+  );
+}
+
+function MashupResult({ project }: { project: Project }) {
+  const video = mediaUrl(project.mashup_url);
+  return (
+    <div className="mx-auto max-w-4xl p-4 sm:p-6 md:p-10">
+      <div className="mb-5">
+        <p className="text-sm font-medium text-accent">Mashup ready</p>
+        <h1 className="mt-1 text-2xl font-bold">{project.title}</h1>
+        <p className="mt-1 text-sm text-muted">{project.mashup_segments || 0} AI-selected moments · plain cuts from the original video</p>
+      </div>
+      {video ? (
+        <>
+          <video src={video} controls playsInline preload="metadata" className="max-h-[70vh] w-full rounded-xl bg-black" aria-label="Mashup preview" />
+          <div className="mt-4 flex gap-2">
+            <a href={video} download={`mashup-${project.id}.mp4`}><Button variant="primary"><Download size={16} /> Download mashup</Button></a>
+            <Link href="/"><Button variant="ghost">Back</Button></Link>
+          </div>
+        </>
+      ) : (
+        <div className="space-y-3">
+          <ErrorBox message="The mashup is marked ready, but its video file is missing." />
+          <Link href="/"><Button variant="ghost">Back</Button></Link>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SplitResult({ project }: { project: Project }) {
+  const parts = project.split_parts || [];
+  return (
+    <div className="mx-auto max-w-5xl p-4 sm:p-6 md:p-10">
+      <div className="mb-6">
+        <p className="text-sm font-medium text-accent">Split complete</p>
+        <h1 className="mt-1 text-2xl font-bold">{project.title}</h1>
+        <p className="mt-1 text-sm text-muted">{parts.length} equal-length parts · title and part number appear for the first 3 seconds</p>
+      </div>
+      {!parts.length ? <ErrorBox message="The split is marked complete, but no video parts were found." /> : (
+        <div className="grid gap-5 md:grid-cols-2">
+          {parts.map((part) => {
+            const video = mediaUrl(part.output_url);
+            return (
+              <section key={part.index} className="space-y-3 rounded-xl border border-line bg-surface p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="font-semibold">Part {part.index}</h2>
+                  <span className="text-xs text-muted">{fmtClock(part.duration_s)}</span>
+                </div>
+                {video && <video src={video} controls playsInline preload="none" className="max-h-[55vh] w-full rounded-lg bg-black" aria-label={`Part ${part.index} preview`} />}
+                {video && <a href={video} download={`part-${part.index}.mp4`}><Button variant="primary"><Download size={16} /> Download Part {part.index}</Button></a>}
+              </section>
+            );
+          })}
+        </div>
+      )}
+      <div className="mt-5"><Link href="/"><Button variant="ghost">Back</Button></Link></div>
     </div>
   );
 }

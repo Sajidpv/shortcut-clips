@@ -76,11 +76,12 @@ transcript text and the video title, never the video itself.
 ## 5. Make your first clips
 
 1. Click **New clip**, paste a YouTube link (try a talk or podcast; gameplay works too).
-2. Choose a clip length and how many clips you want, then press the start button.
+2. Paste a public video link from a platform supported by yt-dlp, then choose **Clips**, **Mashup**, or **Split** from the dropdown. Split divides the full video into the requested number of equal parts and overlays the video title and part number for the first 3 seconds.
 3. Watch the progress. Two bars run at the same time (download and transcription). A 15-minute video takes roughly one
    to two minutes with Basic, plus a little extra for cloud AI or several minutes for a local model.
-4. You land on the **suggestions grid**: clips ranked by score, each with a title, hashtags and a short reason.
+4. Clips mode opens the **suggestions grid**: clips ranked by score, each with a title, hashtags and a short reason.
    Hover a card for a preview. Don't like the picks? Use **Re-pick with...** to try another AI provider.
+   Mashup mode instead opens one downloadable video made from plain cuts of the selected moments.
 
 ## 6. Edit a clip
 

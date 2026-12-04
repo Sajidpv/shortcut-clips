@@ -14,7 +14,7 @@ export function ProjectGrid({ limit }: { limit?: number }) {
   if (loading) return <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">{[0, 1, 2, 3].map((i) => <div key={i} className="skeleton aspect-video rounded-xl" />)}</div>;
   if (error) return <ErrorBox message={error} onRetry={reload} />;
   const list: Project[] = (data || []).slice(0, limit);
-  if (!list.length) return <Empty icon={<FolderOpen size={20} />} title="No projects yet" body="Paste a YouTube link above and your first clips will show up here." />;
+  if (!list.length) return <Empty icon={<FolderOpen size={20} />} title="No projects yet" body="Paste a public video link above to get started." />;
   return (
     <ul className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4" data-testid="project-grid">
       {list.map((p) => (
@@ -24,7 +24,7 @@ export function ProjectGrid({ limit }: { limit?: number }) {
             <div className="space-y-2 p-3">
               <p className="line-clamp-2 text-sm font-semibold">{p.title}</p>
               <div className="flex items-center gap-2 text-xs text-muted">
-                <Chip tone={TONE[p.status] || "warn"}>{p.status === "ready" ? plural(p.clip_count, "clip") : p.status}</Chip>
+                <Chip tone={TONE[p.status] || "warn"}>{p.status === "ready" ? p.output_mode === "mashup" ? "Mashup" : p.output_mode === "split" ? `${p.split_parts?.length || 0} parts` : plural(p.clip_count, "clip") : p.status}</Chip>
                 <span>{fmtDate(p.created_at)}</span>
               </div>
             </div>

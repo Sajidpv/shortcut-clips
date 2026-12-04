@@ -47,15 +47,19 @@ export interface EditSpec {
 }
 export type DeepPartial<T> = { [K in keyof T]?: T[K] extends (infer U)[] ? U[] : T[K] extends object ? DeepPartial<T[K]> : T[K] };
 
-export type ProjectStatus = "queued" | "downloading" | "transcribing" | "analyzing" | "ready" | "error" | "cancelled";
+export type ProjectStatus = "queued" | "downloading" | "transcribing" | "analyzing" | "rendering" | "ready" | "error" | "cancelled";
+export type OutputMode = "clips" | "mashup" | "split";
+export interface SplitPart { index: number; output_url: string; duration_s: number }
 export interface Project {
   id: string; youtube_url: string; title: string; thumbnail_url: string | null;
   duration_s: number; status: ProjectStatus; step: string | null; progress: number;
   error: string | null; error_code?: string | null; ai_provider?: ProviderId | null; ai_model?: string | null; elapsed_s?: number; eta_s?: number | null; tasks?: { id: string; label: string; progress: number; detail?: string | null }[]; created_at: number | string; clip_count: number;
+  output_mode?: OutputMode; mashup_url?: string | null; mashup_segments?: number;
+  split_parts?: SplitPart[]; split_count?: number;
 }
 export interface NewProjectBody {
   url: string; clip_length: "15-30" | "30-60" | "60-90" | "auto"; max_clips: number;
-  language: string; ai_provider?: ProviderId;
+  language: string; ai_provider?: ProviderId; output_mode?: OutputMode;
 }
 export interface TranscriptWord { i: number; w: string; s: number; e: number }
 export interface Transcript { language: string; words: TranscriptWord[] }

@@ -1,7 +1,10 @@
+import ipaddress
 import os
 import re
 import subprocess
+from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .. import paths
 
@@ -12,7 +15,37 @@ MAX_DURATION = 3 * 3600
 
 
 def valid_url(url: str) -> bool:
-    return bool(URL_RE.match((url or "").strip()))
+    value = (url or "").strip()
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https") or not host or parsed.username or parsed.password:
+        return False
+    if port not in (None, 80, 443):
+        return False
+    host = host.rstrip(".").lower()
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".test", ".invalid")):
+        return False
+    try:
+        if not ipaddress.ip_address(host).is_global:
+            return False
+    except ValueError:
+        pass
+    try:
+        return any(extractor.suitable(value) for extractor in _video_extractors())
+    except ImportError:
+        return bool(URL_RE.match(value))
+
+
+@lru_cache(maxsize=1)
+def _video_extractors():
+    from yt_dlp.extractor import gen_extractor_classes
+
+    return tuple(extractor for extractor in gen_extractor_classes()
+                 if extractor.IE_NAME.lower() != "generic")
 
 
 class Cancelled(Exception):

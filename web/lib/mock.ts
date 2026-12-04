@@ -115,12 +115,13 @@ function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch {
 
 function tick(p: Project, d: DB): Project {
   const t0 = d.t0[p.id];
-  if (t0 && (p.status === "queued" || p.status === "downloading" || p.status === "transcribing" || p.status === "analyzing")) {
+  if (t0 && (p.status === "queued" || p.status === "downloading" || p.status === "transcribing" || p.status === "analyzing" || p.status === "rendering")) {
     const el = (Date.now() - t0) / 1000, tot = 9;
-    if (el >= tot) { p.status = "ready"; p.step = null; p.progress = 1; p.tasks = undefined; p.clip_count = 6; delete d.t0[p.id]; if (!d.clips.c1 || d.clips.c1.project_id !== p.id) { const cl = mkClips(p.id); cl.forEach((c, i) => { const id = `${p.id}_c${i + 1}`; d.clips[id] = { ...c, id, edit_spec: deepMerge(DEFAULT_SPEC, { start: c.start_s, end: c.end_s, hook: { text: c.hook } }) }; }); } save(); }
+    if (el >= tot) { p.status = "ready"; p.step = null; p.progress = 1; p.tasks = undefined; p.clip_count = p.output_mode === "clips" || !p.output_mode ? 6 : 0; delete d.t0[p.id]; if (p.output_mode === "mashup") { p.mashup_url = `/media/projects/${p.id}/mashup.mp4`; p.mashup_segments = 6; } else if (p.output_mode === "split") { p.split_parts = Array.from({ length: p.split_count || 8 }, (_, index) => ({ index: index + 1, output_url: `/media/projects/${p.id}/split/part_${String(index + 1).padStart(2, "0")}.mp4`, duration_s: +(900 / (p.split_count || 8)).toFixed(2) })); } else if (!d.clips.c1 || d.clips.c1.project_id !== p.id) { const cl = mkClips(p.id); cl.forEach((c, i) => { const id = `${p.id}_c${i + 1}`; d.clips[id] = { ...c, id, edit_spec: deepMerge(DEFAULT_SPEC, { start: c.start_s, end: c.end_s, hook: { text: c.hook } }) }; }); } save(); }
     else { const f = Math.floor(el / 1.8) * 1.8 / tot; p.elapsed_s = Math.floor(el); p.eta_s = Math.max(0, Math.round(tot - el));
-      p.tasks = f >= 0.15 && f < 0.7 ? [{ id: "dl", label: "Downloading video", progress: Math.min(1, f * 2), detail: `${Math.round(f * 600)} MB of 936 MB · 7.8 MB/s` }, { id: "tr", label: "Transcribing", progress: Math.max(0, f - 0.15), detail: "Speech-to-text on downloaded audio" }] : undefined;
-      p.status = f < 0.3 ? "downloading" : f < 0.6 ? "transcribing" : "analyzing"; p.step = f < 0.3 ? `Downloading video: ${Math.round(f * 3000)} MB of 936 MB · 7.8 MB/s · 0:${String(Math.round(10 - f * 30)).padStart(2, "0")} left` : p.status; p.progress = f; }
+      p.tasks = p.output_mode === "split" ? undefined : f >= 0.15 && f < 0.7 ? [{ id: "dl", label: "Downloading video", progress: Math.min(1, f * 2), detail: `${Math.round(f * 600)} MB of 936 MB · 7.8 MB/s` }, { id: "tr", label: "Transcribing", progress: Math.max(0, f - 0.15), detail: "Speech-to-text on downloaded audio" }] : undefined;
+      p.status = p.output_mode === "split" ? f < 0.7 ? "downloading" : "rendering" : f < 0.3 ? "downloading" : f < 0.6 ? "transcribing" : "analyzing";
+      p.step = p.output_mode === "split" ? f < 0.7 ? "Downloading video" : "Creating parts" : f < 0.3 ? `Downloading video: ${Math.round(f * 3000)} MB of 936 MB · 7.8 MB/s · 0:${String(Math.round(10 - f * 30)).padStart(2, "0")} left` : p.status; p.progress = f; }
   }
   return p;
 }
@@ -256,8 +257,13 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
   if (p === "/health" ) return { ok: true, ffmpeg: true, whisper_models: ["tiny", "base", "small"], ollama_up: ollamaState(d) !== "not_running" && ollamaState(d) !== "not_installed", ollama_models: ms().installed, ollama_model_ready: ms().installed.includes(d.settings.ollama_model), anthropic_key_set: d.settings.anthropic_key_set, providers_available: { claude: d.settings.anthropic_key_set ? { available: true } : { available: false, reason: "Anthropic API key missing" }, ollama: ms().installed.includes(d.settings.ollama_model) ? { available: true } : { available: false, reason: "Ollama model not downloaded" }, basic: { available: true } } } satisfies Health;
   if (p === "/projects" && M === "POST") {
     const nb = b as unknown as NewProjectBody;
+    let host = "";
+    try { host = new URL(nb.url).hostname.toLowerCase(); } catch {}
+    if (!["youtube.com", "youtu.be", "facebook.com", "fb.watch", "instagram.com", "tiktok.com", "vimeo.com", "twitch.tv", "x.com", "twitter.com"].some((domain) => host === domain || host.endsWith(`.${domain}`))) {
+      throw new Error("That does not look like a supported public video platform URL.");
+    }
     const id = `p${++d.n}`;
-    const pr: Project = { id, youtube_url: nb.url, title: "Untitled video from YouTube", thumbnail_url: null, duration_s: 900, status: "queued", step: "queued", progress: 0, error: null, created_at: Math.floor(Date.now() / 1000), clip_count: 0 };
+    const pr: Project = { id, youtube_url: nb.url, title: "Untitled video from YouTube", thumbnail_url: null, duration_s: 900, status: "queued", step: "queued", progress: 0, error: null, created_at: Math.floor(Date.now() / 1000), clip_count: 0, output_mode: nb.output_mode ?? "clips", mashup_url: null, mashup_segments: 0, split_parts: [], split_count: nb.max_clips };
     d.projects.unshift(pr); d.t0[id] = Date.now(); save(); return pr;
   }
   if (p === "/projects") { d.projects.forEach((x) => tick(x, d)); return d.projects; }
@@ -268,7 +274,7 @@ async function mockRequestInner(method: string, path: string, body?: unknown): P
   }
   if (R(/^\/projects\/([^/]+)\/(cancel|retry)$/)) {
     const pr = d.projects.find((x) => x.id === m![1])!;
-    if (m![2] === "cancel") { pr.status = "cancelled"; delete d.t0[pr.id]; } else { pr.status = "queued"; pr.error = null; pr.error_code = null; pr.progress = 0; d.t0[pr.id] = Date.now(); if (typeof b.ai_provider === "string") d.settings.ai_provider = b.ai_provider as never; }
+    if (m![2] === "cancel") { pr.status = "cancelled"; delete d.t0[pr.id]; } else { pr.status = "queued"; pr.error = null; pr.error_code = null; pr.progress = 0; pr.mashup_url = null; pr.split_parts = []; d.t0[pr.id] = Date.now(); if (typeof b.ai_provider === "string") d.settings.ai_provider = b.ai_provider as never; }
     save(); return pr;
   }
   if (R(/^\/projects\/([^/]+)$/)) {

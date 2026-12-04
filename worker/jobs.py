@@ -62,6 +62,114 @@ def pdir(pid) -> Path:
     return d
 
 
+def mashup_command(src: Path, out: Path, picks: list[dict], has_audio: bool, encoder: str):
+    filters, inputs = [], []
+    duration = 0.0
+    for i, clip in enumerate(picks):
+        start, end = float(clip["start"]), float(clip["end"])
+        if start < 0 or end <= start:
+            raise ValueError("Mashup moments must have a positive duration and non-negative start.")
+        segment_duration = end - start
+        duration += segment_duration
+        filters.append(
+            f"[0:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS,"
+            f"fps=30,setsar=1,format=yuv420p[v{i}]"
+        )
+        if has_audio:
+            filters.append(
+                f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+        else:
+            filters.append(
+                f"anullsrc=r=48000:cl=stereo,atrim=duration={segment_duration:.3f},"
+                f"asetpts=PTS-STARTPTS[a{i}]"
+            )
+        inputs.extend((f"[v{i}]", f"[a{i}]"))
+    if not picks:
+        raise ValueError("Cannot create a mashup without selected moments.")
+    filters.append(f"{''.join(inputs)}concat=n={len(picks)}:v=1:a=1[vout][aout]")
+    cmd = [
+        paths.FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src),
+        "-filter_complex", ";".join(filters), "-map", "[vout]", "-map", "[aout]",
+        *render.video_args(encoder), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+        "-t", f"{duration:.3f}", "-progress", "pipe:1", "-nostats", str(out),
+    ]
+    return cmd, duration
+
+
+def split_part_command(src: Path, title_card: Path, out: Path, start: float, end: float,
+                       has_audio: bool, encoder: str):
+    if start < 0 or end <= start:
+        raise ValueError("Split parts must have a positive duration and non-negative start.")
+    duration = end - start
+    filters = [
+        f"[0:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS,"
+        "fps=30,setsar=1,format=yuv420p[base]",
+        "[1:v]format=rgba[card]",
+        "[base][card]overlay=0:0:format=auto:enable='lt(t,3)'[vout]",
+    ]
+    if has_audio:
+        filters.append(f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS[aout]")
+    else:
+        filters.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={duration:.3f},"
+                       "asetpts=PTS-STARTPTS[aout]")
+    cmd = [
+        paths.FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src),
+        "-loop", "1", "-framerate", "30", "-i", str(title_card),
+        "-filter_complex", ";".join(filters), "-map", "[vout]", "-map", "[aout]",
+        *render.video_args(encoder), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+        "-t", f"{duration:.3f}", "-progress", "pipe:1", "-nostats", str(out),
+    ]
+    return cmd, duration
+
+
+def make_split_title_card(title: str, part: int, width: int, height: int, output: Path):
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    font_size = max(16, int(min(width, height) * 0.055))
+    font = ImageFont.truetype(str(paths.FONTS / "Montserrat-ExtraBold.ttf"), font_size)
+    part_font = ImageFont.truetype(str(paths.FONTS / "Montserrat-ExtraBold.ttf"), max(14, int(font_size * 0.62)))
+    pad = max(10, int(min(width, height) * 0.025))
+    max_text_width = max(80, int(width * 0.82) - 2 * pad)
+    lines, line = [], ""
+    for word in (title.strip() or "Untitled video").split():
+        candidate = f"{line} {word}".strip()
+        if line and draw.textlength(candidate, font=font) > max_text_width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    if line:
+        lines.append(line)
+    lines = lines[:3]
+    while lines and draw.textlength(lines[-1], font=font) > max_text_width:
+        lines[-1] = lines[-1][:-1]
+    if len((title.strip() or "Untitled video").split()) and len(lines) == 3:
+        lines[-1] = lines[-1].rstrip(" .") + "…"
+    title_height = font_size * 1.2 * len(lines)
+    part_text = f"Part {part}"
+    part_height = part_font.size * 1.25
+    panel_width = min(width, int(max(
+        max((draw.textlength(text, font=font) for text in lines), default=0),
+        draw.textlength(part_text, font=part_font),
+    ) + 2 * pad))
+    panel_height = int(title_height + part_height + 3 * pad)
+    x = (width - panel_width) // 2
+    y = min(int(height * 0.08), max(0, height - panel_height))
+    draw.rounded_rectangle((x, y, x + panel_width, y + panel_height), radius=max(8, pad // 2),
+                           fill=(0, 0, 0, 190))
+    text_y = y + pad
+    for text in lines:
+        draw.text((width / 2, text_y), text, font=font, fill="white", anchor="mt",
+                  stroke_width=max(1, font_size // 18), stroke_fill=(0, 0, 0, 220))
+        text_y += font_size * 1.2
+    draw.text((width / 2, text_y + pad // 2), part_text, font=part_font,
+              fill="#C6FF3D", anchor="mt", stroke_width=1, stroke_fill=(0, 0, 0, 220))
+    image.save(output)
+
+
 # ------------------------------------------------------------------ project pipeline
 class _Cancel(Exception):
     pass
@@ -71,8 +179,9 @@ class Progress:
     """Smooth, monotonic overall progress from weighted stages, written to the DB at most 4x per second."""
     W = {"dl": 0.25, "tr": 0.35, "an": 0.25, "seo": 0.13, "th": 0.02}
 
-    def __init__(self, pid):
+    def __init__(self, pid, include_transcription=True):
         self.pid = pid
+        self.include_transcription = include_transcription
         self.v = {k: 0.0 for k in self.W}
         self.overall = 0.0
         self.step, self.status = "", None
@@ -95,11 +204,12 @@ class Progress:
             if not force and now - self.last < 0.25:
                 return
             self.last = now
-            fields = {"progress": round(self.overall, 4), "step": self.step,
-                      "tasks": [{"id": "download", "label": self.dl_label, "progress": round(self.v["dl"], 4),
-                                 "detail": self.dl_detail},
-                                {"id": "transcribe", "label": self.tr_label, "progress": round(self.v["tr"], 4),
-                                 "detail": self.tr_detail}]}
+            tasks = [{"id": "download", "label": self.dl_label, "progress": round(self.v["dl"], 4),
+                      "detail": self.dl_detail}]
+            if self.include_transcription:
+                tasks.append({"id": "transcribe", "label": self.tr_label, "progress": round(self.v["tr"], 4),
+                              "detail": self.tr_detail})
+            fields = {"progress": round(self.overall, 4), "step": self.step, "tasks": tasks}
             if self.status:
                 fields["status"] = self.status
                 self.status = None
@@ -139,7 +249,7 @@ def run_project(pid: str):
     d = pdir(pid)
     try:
         db.update("projects", pid, cancel=0, error="", error_code="", started_at=time.time(), finished_at=None)
-        P = Progress(pid)
+        P = Progress(pid, include_transcription=opts.get("output_mode") != "split")
         # --- download
         if not (d / "source.mp4").exists():
             P.set(True, "downloading", step="Fetching video info", dl=0.01)
@@ -181,6 +291,79 @@ def run_project(pid: str):
             setp(title=info.get("title") or "Untitled", duration_s=dur, thumbnail_url=thumb, meta=meta)
             P.set(True, step="Starting download", dl=0.03)
             check()
+        if opts.get("output_mode") == "split":
+            source = d / "source.mp4"
+            if not source.exists():
+                P.set(True, "downloading", step="Downloading source video", dl=0.03)
+
+                def split_download_progress(f, text=""):
+                    P.set(dl=0.03 + 0.97 * f, step=f"Downloading video: {text}".rstrip(": "))
+
+                dl.download(p["youtube_url"], d, split_download_progress, cancelled)
+            check()
+            P.set(True, dl=1.0, dl_detail="done")
+            info = render.probe(str(source))
+            duration = info["duration"] or float(db.one("SELECT duration_s FROM projects WHERE id=?", (pid,))["duration_s"])
+            count = int(opts.get("max_clips", 5))
+            if duration <= 0 or count < 1:
+                raise RuntimeError("Could not determine the video duration needed to split it.")
+            split_dir = d / "split"
+            shutil.rmtree(split_dir, ignore_errors=True)
+            split_dir.mkdir(parents=True)
+            title = db.one("SELECT title FROM projects WHERE id=?", (pid,))["title"] or "Untitled video"
+            encoder = render.encoder_for(settings.get_settings()["encoder"])
+            parts = []
+            setp(status="rendering", step="Splitting video", progress=0.8)
+            try:
+                for index in range(count):
+                    check()
+                    start = duration * index / count
+                    end = duration * (index + 1) / count
+                    card = split_dir / f"title_{index + 1:02}.png"
+                    temporary = split_dir / f"part_{index + 1:02}_rendering.mp4"
+                    output = split_dir / f"part_{index + 1:02}.mp4"
+                    make_split_title_card(title, index + 1, info["w"], info["h"], card)
+                    cmd, part_duration = split_part_command(
+                        source, card, temporary, start, end, info["has_audio"], encoder
+                    )
+
+                    def part_progress(f, part_index=index):
+                        check()
+                        fraction = (part_index + f) / count
+                        setp(status="rendering", step=f"Creating part {part_index + 1} of {count}",
+                             progress=0.8 + 0.19 * fraction)
+
+                    try:
+                        try:
+                            render.run(cmd, part_duration, part_progress, cancelled)
+                        except Exception:
+                            if cancelled():
+                                raise _Cancel()
+                            if encoder != "videotoolbox":
+                                raise
+                            print(f"VideoToolbox split encode failed for part {index + 1}, falling back to libx264")
+                            try:
+                                render.run(render.swap_encoder(cmd, "x264"), part_duration, part_progress, cancelled)
+                            except Exception:
+                                if cancelled():
+                                    raise _Cancel()
+                                raise
+                        check()
+                        temporary.replace(output)
+                    finally:
+                        card.unlink(missing_ok=True)
+                        temporary.unlink(missing_ok=True)
+                    parts.append({
+                        "index": index + 1,
+                        "output_url": f"/media/projects/{pid}/split/part_{index + 1:02}.mp4",
+                        "duration_s": round(part_duration, 2),
+                    })
+            except Exception:
+                shutil.rmtree(split_dir, ignore_errors=True)
+                raise
+            db.update("projects", pid, split_parts=parts)
+            setp("ready", "Done", 1.0, finished_at=time.time(), tasks=[])
+            return
         # --- audio + video in parallel: transcription starts as soon as the audio is down
         st = {"fa": 0.0, "fv": 0.0, "phase": "", "vtext": "", "atext": "", "ttext": "", "merging": False}
         if (d / "source.mp4").exists():
@@ -304,6 +487,48 @@ def run_project(pid: str):
         check()
         if not picks:
             raise RuntimeError("The AI did not return any usable clips. Try again or change the clip length.")
+        if opts.get("output_mode") == "mashup":
+            for old in db.q("SELECT id FROM clips WHERE project_id=?", (pid,)):
+                snapshot_renders(old["id"])
+                (paths.DATA / "thumbs" / f"{old['id']}.jpg").unlink(missing_ok=True)
+            db.ex("DELETE FROM clips WHERE project_id=?", (pid,))
+            P.set(True, an=1.0, seo=1.0, step="Creating mashup", status="rendering")
+            source = d / "source.mp4"
+            info = render.probe(str(source))
+            output = d / "mashup.mp4"
+            temporary = d / "mashup_rendering.mp4"
+            temporary.unlink(missing_ok=True)
+            ordered_picks = sorted(picks, key=lambda clip: -float(clip.get("score", 0)))
+            encoder = render.encoder_for(settings.get_settings()["encoder"])
+            cmd, out_duration = mashup_command(source, temporary, ordered_picks, info["has_audio"], encoder)
+
+            def mashup_progress(f):
+                check()
+                setp(status="rendering", step="Creating mashup", progress=0.98 + 0.019 * f)
+
+            try:
+                try:
+                    render.run(cmd, out_duration, mashup_progress, cancelled)
+                except Exception:
+                    if cancelled():
+                        raise _Cancel()
+                    if encoder != "videotoolbox":
+                        raise
+                    print("VideoToolbox mashup encode failed, falling back to libx264")
+                    try:
+                        render.run(render.swap_encoder(cmd, "x264"), out_duration, mashup_progress, cancelled)
+                    except Exception:
+                        if cancelled():
+                            raise _Cancel()
+                        raise
+                check()
+                temporary.replace(output)
+            finally:
+                temporary.unlink(missing_ok=True)
+            db.update("projects", pid, mashup_url=f"/media/projects/{pid}/mashup.mp4",
+                      mashup_segments=len(ordered_picks))
+            setp("ready", "Done", 1.0, finished_at=time.time(), tasks=[])
+            return
         for old in db.q("SELECT id FROM clips WHERE project_id=?", (pid,)):
             snapshot_renders(old["id"])  # exports already made are kept, with their title/SEO snapshot
             (paths.DATA / "thumbs" / f"{old['id']}.jpg").unlink(missing_ok=True)
@@ -549,7 +774,7 @@ def start():
         return
     _started = True
     # recover interrupted work
-    for r in db.q("SELECT id FROM projects WHERE status IN ('queued','downloading','transcribing','analyzing')"):
+    for r in db.q("SELECT id FROM projects WHERE status IN ('queued','downloading','transcribing','analyzing','rendering')"):
         db.update("projects", r["id"], status="queued")
         project_q.put(r["id"])
     for r in db.q("SELECT id FROM renders WHERE status IN ('queued','rendering')"):

@@ -47,7 +47,9 @@ def init():
     with _lock, conn() as c:
         c.executescript(SCHEMA)
         pc = [r["name"] for r in c.execute("PRAGMA table_info(projects)")]
-        for col, typ in (("tasks", "TEXT DEFAULT '[]'"), ("started_at", "REAL"), ("finished_at", "REAL")):
+        for col, typ in (("tasks", "TEXT DEFAULT '[]'"), ("started_at", "REAL"), ("finished_at", "REAL"),
+                         ("mashup_url", "TEXT DEFAULT ''"), ("mashup_segments", "INTEGER DEFAULT 0"),
+                         ("split_parts", "TEXT DEFAULT '[]'")):
             if col not in pc:
                 c.execute(f"ALTER TABLE projects ADD COLUMN {col} {typ}")
         for col, typ in (("ai_provider", "TEXT DEFAULT ''"), ("ai_model", "TEXT DEFAULT ''")):

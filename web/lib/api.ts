@@ -112,10 +112,16 @@ function watch<T>(sse: string, poll: () => Promise<T>, cb: (v: T) => void, done:
   return () => { stopped = true; es?.close(); if (timer) clearTimeout(timer); };
 }
 
-const YT = /^(https?:\/\/)?((www|m)\.)?(youtube\.com\/(watch\?(.*&)?v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,})|youtu\.be\/[\w-]{6,})/i;
-export function validateYouTube(url: string): string | null {
+export function validateVideoUrl(url: string): string | null {
   const u = url.trim();
-  if (!u) return "Paste a YouTube link to get started.";
-  if (!YT.test(u)) return "That does not look like a YouTube watch, youtu.be, shorts or live link.";
+  if (!u) return "Paste a public video link to get started.";
+  try {
+    const parsed = new URL(u);
+    if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) {
+      return "Enter a public video link using http or https.";
+    }
+  } catch {
+    return "That does not look like a supported public video platform URL.";
+  }
   return null;
 }

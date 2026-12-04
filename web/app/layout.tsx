@@ -6,7 +6,7 @@ import { Toasts } from "@/components/ui";
 
 export const metadata: Metadata = {
   title: "Shortcut Clips",
-  description: "Turn a YouTube link into ready-to-post Shorts, locally.",
+  description: "Turn a public video link into clips, mashups, or split parts, locally.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

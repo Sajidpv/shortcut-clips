@@ -7,18 +7,19 @@ test("core flow in mock mode", async ({ page }) => {
   // S01 validation
   await page.goto("/");
   await page.getByRole("button", { name: "Get clips" }).click();
-  await expect(page.getByRole("alert").first()).toContainText("Paste a YouTube link");
-  await page.getByLabel("YouTube link").fill("https://example.com/video");
+  await expect(page.getByRole("alert").first()).toContainText("Paste a public video link");
+  await page.getByLabel("Video link").fill("https://example.com/video");
   await page.getByRole("button", { name: "Get clips" }).click();
   await expect(page.getByRole("alert").first()).toContainText("does not look like");
   await expect(page.getByTestId("project-grid")).toBeVisible();
   await page.screenshot({ path: `${SHOTS}/S01-home.png` });
 
   // start project -> processing -> suggestions
-  await page.getByLabel("YouTube link").fill("https://youtu.be/dQw4w9WgXcQ");
+  await page.getByLabel("Video link").fill("https://youtu.be/dQw4w9WgXcQ");
   await page.getByRole("button", { name: "Get clips" }).click();
   await expect(page).toHaveURL(/\/projects\//);
   await expect(page.getByText("Finding best moments")).toBeVisible();
+  await expect(page.getByText("Creating mashup")).toHaveCount(0);
   await page.screenshot({ path: `${SHOTS}/S02-processing.png` });
   await expect(page.getByTestId("clip-card").first()).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("clip-card")).toHaveCount(6);
@@ -175,7 +176,7 @@ test("setup: download Ollama model then start is enabled", async ({ page }) => {
 
 test("processing progress is smooth and monotonic", async ({ page }) => {
   await page.goto("/");
-  await page.getByLabel("YouTube link").fill("https://youtu.be/dQw4w9WgXcQ");
+  await page.getByLabel("Video link").fill("https://youtu.be/dQw4w9WgXcQ");
   await page.getByRole("button", { name: "Get clips" }).click();
   await expect(page).toHaveURL(/\/projects\//);
   const bar = page.getByRole("progressbar").first();
@@ -187,6 +188,31 @@ test("processing progress is smooth and monotonic", async ({ page }) => {
   await expect(page.getByTestId("elapsed")).toContainText("elapsed");
   await expect(page.getByTestId("parallel-tasks")).toBeVisible();
   await page.screenshot({ path: `${SHOTS}/S02-progress.png` });
+});
+
+test("mashup mode creates one downloadable plain-cut video", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("Video link").fill("https://youtu.be/dQw4w9WgXcQ");
+  await page.getByLabel("Output mode").selectOption("mashup");
+  await page.getByRole("button", { name: "Create mashup" }).click();
+  await expect(page).toHaveURL(/\/projects\//);
+  await expect(page.getByText("Mashup ready", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("link", { name: "Download mashup" })).toHaveAttribute("download", /mashup-/);
+  await expect(page.getByText(/6 AI-selected moments · plain cuts/)).toBeVisible();
+});
+
+test("split mode creates separate downloadable parts", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("Video link").fill("https://www.facebook.com/reel/12345");
+  await page.getByLabel("Output mode").selectOption("split");
+  await expect(page.getByLabel("Number of parts")).toBeVisible();
+  await expect(page.getByText("AI provider")).toHaveCount(0);
+  await page.getByRole("button", { name: "Split video" }).click();
+  await expect(page).toHaveURL(/\/projects\//);
+  await expect(page.getByText("Split complete", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("heading", { name: "Part 1" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Download Part 8" })).toHaveAttribute("download", "part-8.mp4");
+  await expect(page.getByText(/8 equal-length parts/)).toBeVisible();
 });
 
 test("exports: delete with confirm, cancel keeps it", async ({ page }) => {

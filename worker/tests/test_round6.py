@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from worker import db, jobs, main, paths, providers_api, settings
-from worker.pipeline import pick, providers
+from worker.pipeline import download, pick, providers
 
 client = TestClient(main.app)
 
@@ -150,6 +150,60 @@ def test_project_json_has_provider_and_model():
     db.update("projects", "rp4", ai_provider="claude_code", ai_model="sonnet")
     p = client.get("/projects/rp4").json()
     assert p["ai_provider"] == "claude_code" and p["ai_model"] == "sonnet"
+
+
+def test_create_project_accepts_mashup_mode_and_rejects_unknown_mode(monkeypatch):
+    monkeypatch.setattr(jobs.project_q, "put", lambda x: None)
+    body = {"url": "https://youtu.be/dQw4w9WgXcQ", "ai_provider": "basic", "output_mode": "mashup"}
+    assert client.post("/projects", json={**body, "output_mode": "other"}).status_code == 400
+    response = client.post("/projects", json=body)
+    assert response.status_code == 200
+    project = response.json()
+    assert project["output_mode"] == "mashup" and project["mashup_url"] is None
+    options = json.loads(db.one("SELECT options FROM projects WHERE id=?", (project["id"],))["options"])
+    assert options["output_mode"] == "mashup"
+
+
+def test_public_platform_urls_and_split_project_mode(monkeypatch):
+    assert download.valid_url("https://youtu.be/dQw4w9WgXcQ")
+    assert download.valid_url("https://www.facebook.com/reel/12345")
+    assert download.valid_url("https://www.instagram.com/reel/abc/")
+    assert not download.valid_url("http://127.0.0.1:8787/health")
+    assert not download.valid_url("http://localhost/video")
+    assert not download.valid_url("https://example.com/video")
+    monkeypatch.setattr(jobs.project_q, "put", lambda x: None)
+    monkeypatch.setattr(main, "check_provider", lambda *_: pytest.fail("Split mode must not require AI"))
+    response = client.post("/projects", json={
+        "url": "https://www.instagram.com/reel/abc/", "output_mode": "split", "max_clips": 3,
+    })
+    assert response.status_code == 200
+    project = response.json()
+    assert project["output_mode"] == "split" and project["split_count"] == 3 and project["split_parts"] == []
+
+
+def test_mashup_command_concatenates_plain_segments_with_audio():
+    cmd, duration = jobs.mashup_command(
+        Path("/source.mp4"), Path("/mashup.mp4"),
+        [{"start": 2, "end": 7, "score": 9}, {"start": 12, "end": 20, "score": 8}],
+        True, "x264",
+    )
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert duration == 13
+    assert "trim=start=2.000:end=7.000" in graph
+    assert "atrim=start=12.000:end=20.000" in graph
+    assert "concat=n=2:v=1:a=1" in graph
+    assert "drawtext" not in graph and "overlay" not in graph
+
+
+def test_split_command_adds_a_title_card_at_the_start():
+    cmd, duration = jobs.split_part_command(
+        Path("/source.mp4"), Path("/title.png"), Path("/part.mp4"), 5, 15, False, "x264",
+    )
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert duration == 10
+    assert "trim=start=5.000:end=15.000" in graph
+    assert "overlay=0:0:format=auto:enable='lt(t,3)'" in graph
+    assert "Part" not in graph and "anullsrc" in graph
 
 
 def test_original_backfill_and_clip_json_and_duplicate():

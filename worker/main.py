@@ -188,9 +188,13 @@ def _timing(p):
 
 def project_json(p):
     n = db.one("SELECT COUNT(*) c FROM clips WHERE project_id=?", (p["id"],))["c"]
+    options = json.loads(p.get("options") or "{}")
     return {"id": p["id"], "youtube_url": p["youtube_url"], "title": p["title"], "thumbnail_url": p["thumbnail_url"],
             "duration_s": p["duration_s"], "status": p["status"], "step": p["step"], "progress": p["progress"],
             "error": p["error"], "error_code": p.get("error_code", ""), "created_at": p["created_at"], "clip_count": n,
+            "output_mode": options.get("output_mode", "clips"), "mashup_url": p.get("mashup_url") or None,
+            "mashup_segments": p.get("mashup_segments", 0), "split_parts": json.loads(p.get("split_parts") or "[]"),
+            "split_count": options.get("max_clips", 0),
             "tasks": json.loads(p.get("tasks") or "[]"), "ai_provider": p.get("ai_provider", ""),
             "ai_model": p.get("ai_model", ""), **_timing(p)}
 
@@ -206,19 +210,24 @@ def get_project(pid):
 def create_project(body: dict):
     url = (body.get("url") or "").strip()
     if not dl.valid_url(url):
-        err(400, "That doesn't look like a YouTube link. Use a youtube.com/watch, youtu.be, /shorts or /live URL.")
+        err(400, "That does not look like a supported public video platform URL.")
     cl = body.get("clip_length", "auto")
     if cl not in ("15-30", "30-60", "60-90", "auto"):
         err(400, "clip_length must be 15-30, 30-60, 60-90 or auto.")
     mc = body.get("max_clips", 5)
     if not isinstance(mc, int) or not 1 <= mc <= 20:
         err(400, "max_clips must be between 1 and 20.")
+    output_mode = body.get("output_mode", "clips")
+    if output_mode not in ("clips", "mashup", "split"):
+        err(400, "output_mode must be clips, mashup or split.")
     prov = body.get("ai_provider")
     if prov not in (None, *providers_mod.ALL, "claude"):
         err(400, "ai_provider must be one of: " + ", ".join(providers_mod.ALL) + ".")
-    check_provider(prov or settings.get_settings()["ai_provider"])
+    if output_mode != "split":
+        check_provider(prov or settings.get_settings()["ai_provider"])
     pid = db.new_id()
-    opts = {"clip_length": cl, "max_clips": mc, "language": body.get("language", "auto"), "ai_provider": prov}
+    opts = {"clip_length": cl, "max_clips": mc, "language": body.get("language", "auto"),
+            "ai_provider": prov, "output_mode": output_mode}
     db.insert("projects", id=pid, youtube_url=url, status="queued", step="Queued", options=opts, created_at=db.now())
     jobs.project_q.put(pid)
     return project_json(get_project(pid))
@@ -287,7 +296,8 @@ def retry_project(pid: str, body: dict | None = None):
         db.update("projects", pid, options=o)
     if p["status"] not in ("error", "cancelled", "ready"):
         err(409, "Project is still running.")
-    db.update("projects", pid, status="queued", step="Queued", progress=0, error="", error_code="", cancel=0)
+    db.update("projects", pid, status="queued", step="Queued", progress=0, error="", error_code="", cancel=0,
+              mashup_url="", mashup_segments=0, split_parts=[])
     jobs.project_q.put(pid)
     return project_json(get_project(pid))
 
